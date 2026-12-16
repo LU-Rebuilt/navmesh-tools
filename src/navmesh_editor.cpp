@@ -7,12 +7,18 @@
 //   navmesh_editor <client_root>           — set client root, show zone picker
 //   navmesh_editor <client_root> <zone_id> — load zone immediately
 //   navmesh_editor --mset <file.bin>       — load existing MSET file
+//
+// Options: --cdclient <sqlite> (CDClient/CDServer database, when it is not in
+// res/), --edits <zone.json>, --like <shipped.bin> (settings, grid and
+// reference), --build (generate at once), --screenshot <png> (build, save the
+// viewport, quit).
 
 #include "editor_window.h"
 
 #include <QApplication>
 #include <QSurfaceFormat>
 
+#include <QStringList>
 #include <cstring>
 
 int main(int argc, char* argv[]) {
@@ -32,17 +38,32 @@ int main(int argc, char* argv[]) {
     window.show();
 
     // Handle command-line arguments
-    if (argc >= 3 && std::strcmp(argv[1], "--mset") == 0) {
-        window.loadMset(argv[2]);
-    } else if (argc >= 3) {
-        // navmesh_editor <client_root> <zone_id>
-        window.setClientRoot(argv[1]);
-        uint32_t zoneId = static_cast<uint32_t>(std::stoul(argv[2]));
-        window.loadZone(zoneId);
-    } else if (argc >= 2 && std::strcmp(argv[1], "--mset") != 0) {
-        // navmesh_editor <client_root>
-        window.setClientRoot(argv[1]);
+    QStringList args = app.arguments();
+    args.removeFirst();
+    QString cdclient, like, edits, shot, mset;
+    bool build = false;
+    QStringList positional;
+    for (int i = 0; i < args.size(); ++i) {
+        const QString& a = args[i];
+        auto next = [&]() { return i + 1 < args.size() ? args[++i] : QString(); };
+        if (a == "--cdclient") cdclient = next();
+        else if (a == "--like") like = next();
+        else if (a == "--edits") edits = next();
+        else if (a == "--screenshot") { shot = next(); build = true; }
+        else if (a == "--build") build = true;
+        else if (a == "--mset") mset = next();
+        else positional << a;
     }
+    if (!cdclient.isEmpty()) window.setCdclientPath(cdclient.toStdString());
+    if (!mset.isEmpty()) window.loadMset(mset.toStdString());
+    if (!positional.isEmpty()) {
+        window.setClientRoot(positional[0].toStdString());
+        if (positional.size() >= 2) window.loadZone(static_cast<uint32_t>(positional[1].toULong()));
+    }
+    if (!edits.isEmpty()) window.loadEditsFile(edits.toStdString());
+    if (!like.isEmpty()) window.matchShipped(like.toStdString());
+    if (!shot.isEmpty()) window.setAutoScreenshot(shot);
+    if (build) window.generate();
 
     return app.exec();
 }

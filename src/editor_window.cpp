@@ -2,9 +2,11 @@
 
 #include "editor_window.h"
 #include "mset_writer.h"
+#include "navmesh_stats.h"
 #include "netdevil/zone/luz/luz_reader.h"
 
 #include <DetourNavMesh.h>
+#include <DetourNavMeshQuery.h>
 
 #include "file_browser.h"
 
@@ -22,9 +24,12 @@
 #include <QLineEdit>
 #include <QSettings>
 #include <QCloseEvent>
+#include <QElapsedTimer>
+#include <QPointer>
 
 #include <filesystem>
 #include <fstream>
+#include <cmath>
 #include <unordered_set>
 
 namespace navmesh_editor {
@@ -43,6 +48,7 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
 
     fileMenu->addAction("Set Client &Root...", QKeySequence("Ctrl+R"),
                         this, &EditorWindow::onSetClientRoot);
+    fileMenu->addAction("Set CDClient &Database...", this, &EditorWindow::onSetCdclient);
 
     fileMenu->addSeparator();
 
@@ -51,6 +57,13 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
 
     fileMenu->addAction("&Save MSET...", QKeySequence::Save,
                         this, &EditorWindow::onSaveMset);
+
+    fileMenu->addSeparator();
+    fileMenu->addAction("Load &Edits...", QKeySequence("Ctrl+E"), this, &EditorWindow::onLoadEdits);
+    fileMenu->addAction("Save Edi&ts...", QKeySequence("Ctrl+Shift+E"), this, &EditorWindow::onSaveEdits);
+
+    fileMenu->addSeparator();
+    fileMenu->addAction("Load Re&ference MSET...", this, &EditorWindow::onLoadReference);
 
     fileMenu->addSeparator();
 
@@ -62,6 +75,12 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
 
     buildMenu->addAction("&Generate Navmesh", QKeySequence("Ctrl+G"),
                          this, &EditorWindow::onGenerate);
+    buildMenu->addAction("&Match Shipped .bin...", this, &EditorWindow::onMatchShipped);
+    buildMenu->addAction("&Compare with Reference", this, &EditorWindow::onCompare);
+    buildMenu->addAction("Clear &Path Test", [this]() {
+        hasStart_ = hasEnd_ = false;
+        glWidget_->clearPath();
+    });
 
     // View menu
     auto* viewMenu = menuBar()->addMenu("&View");
@@ -79,6 +98,14 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
     showNavAct->setChecked(true);
     connect(showNavAct, &QAction::toggled, [this](bool checked) {
         glWidget_->showNavmesh_ = checked;
+        glWidget_->update();
+    });
+
+    auto* showRefAct = viewMenu->addAction("Show &Reference Navmesh");
+    showRefAct->setCheckable(true);
+    showRefAct->setChecked(true);
+    connect(showRefAct, &QAction::toggled, [this](bool checked) {
+        glWidget_->showReference_ = checked;
         glWidget_->update();
     });
 
@@ -132,18 +159,27 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
             "<li><b>Left-drag</b> — Orbit camera</li>"
             "<li><b>Right-drag</b> — Pan camera</li>"
             "<li><b>Scroll wheel / Middle-drag</b> — Zoom in/out</li>"
+            "<li><b>Click</b> — Select object; <b>right-click</b> — object menu (role, hide, fit)</li>"
+            "<li><b>Shift+click</b> / <b>Ctrl+click</b> — Path test start / end</li>"
             "</ul>"
             "<h3>Layers</h3>"
             "<ul>"
-            "<li><b style='color:#999'>Grey</b> — Source geometry (terrain + HKX/NIF collision)</li>"
+            "<li><b style='color:#999'>Grey/brown</b> — Geometry (terrain, HKX collision, primitives)</li>"
+            "<li><b style='color:#e33'>Red</b> — Carvers (area removed from the mesh)</li>"
+            "<li><b style='color:#e90'>Orange</b> — Geometry that is also carved</li>"
+            "<li><b style='color:#666'>Faint</b> — Ignored objects</li>"
             "<li><b style='color:#44bb55'>Colored</b> — Navmesh polygons (per-tile coloring)</li>"
+            "<li><b style='color:#f4f'>Magenta outline</b> — Reference navmesh (File &gt; Load Reference)</li>"
+            "<li><b style='color:#ee3'>Yellow line</b> — Path test result</li>"
             "</ul>"
             "<h3>Workflow</h3>"
             "<ol>"
             "<li>File &gt; Set Client Root (point to LU client directory)</li>"
             "<li>Select a zone from the dropdown and click Load Zone</li>"
-            "<li>Adjust Recast parameters in the side panel</li>"
-            "<li>Build &gt; Generate Navmesh (Ctrl+G)</li>"
+            "<li>Optionally Build &gt; Match Shipped .bin to take a shipped mesh's settings and grid</li>"
+            "<li>Adjust Recast parameters in the side panel and object roles in the Objects tab</li>"
+            "<li>Build &gt; Generate Navmesh (Ctrl+G); test paths with Shift/Ctrl+click</li>"
+            "<li>File &gt; Save Edits to keep roles and settings (navmesh_cli --edits builds the same)</li>"
             "<li>File &gt; Save MSET to export for DarkflameServer</li>"
             "</ol>"
         );
@@ -177,9 +213,19 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
     objectList_->setSelectionMode(QAbstractItemView::SingleSelection);
     objLayout->addWidget(objectList_);
 
-    auto* deleteBtn = new QPushButton("Delete Selected");
-    connect(deleteBtn, &QPushButton::clicked, this, &EditorWindow::onDeleteSelected);
-    objLayout->addWidget(deleteBtn);
+    // Role buttons for the selected object
+    auto* roleRow = new QHBoxLayout;
+    for (auto role : {navmesh::ObjectRole::Auto, navmesh::ObjectRole::Geometry, navmesh::ObjectRole::Carve,
+                      navmesh::ObjectRole::Both, navmesh::ObjectRole::Ignore}) {
+        auto* b = new QPushButton(QString(navmesh::role_name(role)));
+        b->setToolTip("Set the selected object's role");
+        connect(b, &QPushButton::clicked, [this, role]() {
+            int idx = glWidget_->selectedIndex();
+            if (idx >= 0) setRole(idx, role);
+        });
+        roleRow->addWidget(b);
+    }
+    objLayout->addLayout(roleRow);
 
     objDock->setWidget(objPanel);
     objDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
@@ -212,12 +258,16 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
             this, &EditorWindow::onObjectSelected);
     connect(glWidget_, &NavmeshGLWidget::contextRequested,
             this, &EditorWindow::onContextMenu);
+    connect(glWidget_, &NavmeshGLWidget::pathPointPicked,
+            this, &EditorWindow::onPathPoint);
 
     // Restore persisted settings from previous session
     restoreSettings();
 }
 
 EditorWindow::~EditorWindow() {
+    if (buildThread_) buildThread_->wait();
+    if (reference_) dtFreeNavMesh(reference_);
     if (navmesh_) {
         dtFreeNavMesh(navmesh_);
         navmesh_ = nullptr;
@@ -376,10 +426,35 @@ QWidget* EditorWindow::createParamPanel() {
     layout->addWidget(detailGroup);
 
     // Generate button
-    auto* genBtn = new QPushButton("Generate Navmesh");
-    genBtn->setStyleSheet("QPushButton { padding: 8px; font-weight: bold; }");
-    connect(genBtn, &QPushButton::clicked, this, &EditorWindow::onGenerate);
-    layout->addWidget(genBtn);
+    // Tile grid / build options
+    auto* gridGroup = new QGroupBox("Grid && Build");
+    auto* gridForm = new QFormLayout(gridGroup);
+    gridLabel_ = new QLabel;
+    gridLabel_->setWordWrap(true);
+    gridForm->addRow("Grid:", gridLabel_);
+    auto* gridRow = new QHBoxLayout;
+    auto* matchBtn = new QPushButton("Match shipped .bin...");
+    matchBtn->setToolTip("Take cell size, tile size, agent and tile grid (origin, extent) from a shipped mesh");
+    connect(matchBtn, &QPushButton::clicked, this, &EditorWindow::onMatchShipped);
+    auto* clearBtn = new QPushButton("Free grid");
+    clearBtn->setToolTip("Start the grid at the geometry's corner and cover all of it");
+    connect(clearBtn, &QPushButton::clicked, this, &EditorWindow::onClearGrid);
+    gridRow->addWidget(matchBtn);
+    gridRow->addWidget(clearBtn);
+    gridForm->addRow(gridRow);
+    pruneCheck_ = new QCheckBox("Keep only what the spawn point and objects reach");
+    gridForm->addRow(pruneCheck_);
+    threadsSpin_ = new QSpinBox;
+    threadsSpin_->setRange(0, 256);
+    threadsSpin_->setSpecialValueText("all cores");
+    gridForm->addRow("Threads:", threadsSpin_);
+    layout->addWidget(gridGroup);
+    updateGridLabel();
+
+    genBtn_ = new QPushButton("Generate Navmesh");
+    genBtn_->setStyleSheet("QPushButton { padding: 8px; font-weight: bold; }");
+    connect(genBtn_, &QPushButton::clicked, this, &EditorWindow::onGenerate);
+    layout->addWidget(genBtn_);
 
     layout->addStretch();
     return panel;
@@ -401,7 +476,49 @@ navmesh::BuildConfig EditorWindow::currentConfig() const {
     cfg.detail_sample_dist      = static_cast<float>(detailSampleDistSpin_->value());
     cfg.detail_sample_max_error = static_cast<float>(detailSampleMaxErrorSpin_->value());
     cfg.max_verts_per_poly = maxVertsPerPolySpin_->value();
+    cfg.has_origin = grid_.has_origin;
+    cfg.has_limit = grid_.has_limit;
+    std::copy(grid_.origin, grid_.origin + 3, cfg.origin);
+    std::copy(grid_.limit, grid_.limit + 3, cfg.limit);
+    cfg.prune = pruneCheck_->isChecked();
+    cfg.threads = threadsSpin_->value();
     return cfg;
+}
+
+void EditorWindow::applyConfig(const navmesh::BuildConfig& cfg) {
+    cellSizeSpin_->setValue(cfg.cell_size);
+    cellHeightSpin_->setValue(cfg.cell_height);
+    agentHeightSpin_->setValue(cfg.agent_height);
+    agentRadiusSpin_->setValue(cfg.agent_radius);
+    agentMaxClimbSpin_->setValue(cfg.agent_max_climb);
+    agentMaxSlopeSpin_->setValue(cfg.agent_max_slope);
+    tileSizeSpin_->setValue(cfg.tile_size);
+    edgeMaxLenSpin_->setValue(cfg.edge_max_len);
+    edgeMaxErrorSpin_->setValue(cfg.edge_max_error);
+    regionMinSizeSpin_->setValue(cfg.region_min_size);
+    regionMergeSizeSpin_->setValue(cfg.region_merge_size);
+    detailSampleDistSpin_->setValue(cfg.detail_sample_dist);
+    detailSampleMaxErrorSpin_->setValue(cfg.detail_sample_max_error);
+    maxVertsPerPolySpin_->setValue(cfg.max_verts_per_poly);
+    grid_ = cfg;
+    pruneCheck_->setChecked(cfg.prune);
+    updateGridLabel();
+}
+
+void EditorWindow::updateGridLabel() {
+    if (!gridLabel_) return;
+    if (!grid_.has_origin && !grid_.has_limit) {
+        gridLabel_->setText("free (covers all geometry)");
+        return;
+    }
+    QString t;
+    if (grid_.has_origin)
+        t += QString("origin (%1, %2, %3)").arg(grid_.origin[0], 0, 'f', 2).arg(grid_.origin[1], 0, 'f', 2)
+                 .arg(grid_.origin[2], 0, 'f', 2);
+    if (grid_.has_limit)
+        t += QString("%1to (%2, %3)").arg(t.isEmpty() ? "" : "\n").arg(grid_.limit[0], 0, 'f', 2)
+                 .arg(grid_.limit[2], 0, 'f', 2);
+    gridLabel_->setText(t);
 }
 
 // ---------------------------------------------------------------------------
@@ -414,34 +531,10 @@ void EditorWindow::populateZoneList() {
 
     auto all_zones = cdclient_.get_zones();
 
-    // Scan res/maps/ for all .luz files and build a set of world_ids present on disk
-    std::unordered_set<uint32_t> on_disk;
-    fs::path maps_dir = cdclient_.client_root() / "res" / "maps";
-    if (fs::exists(maps_dir)) {
-        for (const auto& entry : fs::recursive_directory_iterator(maps_dir)) {
-            if (!entry.is_regular_file()) continue;
-            auto ext = entry.path().extension().string();
-            for (auto& c : ext) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-            if (ext != ".luz") continue;
-
-            try {
-                std::ifstream f(entry.path(), std::ios::binary | std::ios::ate);
-                auto sz = f.tellg(); f.seekg(0);
-                std::vector<uint8_t> data(static_cast<size_t>(sz));
-                f.read(reinterpret_cast<char*>(data.data()), sz);
-                auto luz = lu::assets::luz_parse(data);
-                on_disk.insert(luz.world_id);
-            } catch (...) {}
-        }
-    }
-
-    // Only show zones whose LUZ files exist on disk
+    // Zones whose map file (ZoneTable.zoneName) is on disk
     zones_.clear();
-    for (auto& z : all_zones) {
-        if (on_disk.count(z.zone_id)) {
-            zones_.push_back(std::move(z));
-        }
-    }
+    for (auto& z : all_zones)
+        if (!navmesh::find_zone_file(cdclient_, z.zone_id).empty()) zones_.push_back(z);
 
     for (const auto& z : zones_) {
         QString label = QString("%1 — %2")
@@ -474,7 +567,8 @@ void EditorWindow::populateZoneList() {
 bool EditorWindow::setClientRoot(const std::string& path) {
     try {
         QApplication::setOverrideCursor(Qt::WaitCursor);
-        cdclient_.open(std::filesystem::path(path));
+        if (cdclientPath_.empty()) cdclient_.open(std::filesystem::path(path));
+        else cdclient_.open(std::filesystem::path(path), std::filesystem::path(cdclientPath_));
         QApplication::restoreOverrideCursor();
 
         // Update UI to reflect the loaded client root
@@ -513,6 +607,8 @@ bool EditorWindow::loadZone(uint32_t zone_id) {
         QApplication::restoreOverrideCursor();
 
         glWidget_->loadSourceGeometry(geometry_);
+        glWidget_->clearPath();
+        hasStart_ = hasEnd_ = false;
         currentZoneId_ = zone_id;
         populateObjectList();
 
@@ -619,31 +715,65 @@ void EditorWindow::onGenerate() {
             "Load a zone first (select zone and click Load Zone).");
         return;
     }
+    if (buildThread_) return;  // already building
 
-    auto cfg = currentConfig();
+    const auto cfg = currentConfig();
+    genBtn_->setEnabled(false);
+    genBtn_->setText("Building...");
+    statusBar()->showMessage("Building navmesh...");
+    log(QString("Building: cell %1, tile %2, agent h %3 r %4 climb %5, slope %6%7")
+        .arg(cfg.cell_size).arg(cfg.tile_size).arg(cfg.agent_height).arg(cfg.agent_radius)
+        .arg(cfg.agent_max_climb).arg(cfg.agent_max_slope).arg(cfg.prune ? ", pruned" : ""));
 
-    try {
-        QApplication::setOverrideCursor(Qt::WaitCursor);
-        dtNavMesh* mesh = navmesh::build_navmesh(geometry_, cfg);
-        QApplication::restoreOverrideCursor();
+    // The build reads a copy of the geometry, so the UI stays usable.
+    auto geo = std::make_shared<navmesh::ZoneGeometry>(geometry_);
+    QPointer<EditorWindow> self(this);
+    buildThread_ = QThread::create([self, geo, cfg]() {
+        QElapsedTimer timer;
+        timer.start();
+        dtNavMesh* mesh = nullptr;
+        QString error;
+        try {
+            mesh = navmesh::build_navmesh(*geo, cfg);
+        } catch (const std::exception& e) {
+            error = QString::fromStdString(e.what());
+        }
+        const double secs = timer.elapsed() / 1000.0;
+        QMetaObject::invokeMethod(qApp, [self, mesh, secs, error]() {
+            if (self) self->finishBuild(mesh, secs, error);
+            else if (mesh) dtFreeNavMesh(mesh);
+        }, Qt::QueuedConnection);
+    });
+    connect(buildThread_, &QThread::finished, buildThread_, &QObject::deleteLater);
+    buildThread_->start();
+}
 
-        if (navmesh_) dtFreeNavMesh(navmesh_);
-        navmesh_ = mesh;
-
-        glWidget_->loadNavmesh(navmesh_);
-
-        auto nav_stats = navmesh::get_navmesh_stats(navmesh_);
-        statusBar()->showMessage(
-            QString("Generated: %1 tiles, %2 polys, %3 verts")
-                .arg(nav_stats.total_tiles)
-                .arg(nav_stats.total_polys)
-                .arg(nav_stats.total_verts),
-            10000);
-    } catch (const std::exception& e) {
-        QApplication::restoreOverrideCursor();
-        QMessageBox::warning(this, "Build Error",
-            QString("Navmesh generation failed:\n%1")
-                .arg(QString::fromStdString(e.what())));
+void EditorWindow::finishBuild(dtNavMesh* mesh, double seconds, const QString& error) {
+    if (buildThread_) buildThread_->wait();
+    buildThread_ = nullptr;
+    genBtn_->setEnabled(true);
+    genBtn_->setText("Generate Navmesh");
+    if (!mesh) {
+        statusBar()->clearMessage();
+        QMessageBox::warning(this, "Build Error", "Navmesh generation failed:\n" + error);
+        return;
+    }
+    if (navmesh_) dtFreeNavMesh(navmesh_);
+    navmesh_ = mesh;
+    glWidget_->loadNavmesh(navmesh_);
+    const auto sum = navmesh::summarize(navmesh_);
+    const auto isl = navmesh::islands(navmesh_);
+    const QString msg = QString("Generated in %1 s: %2 tiles, %3 polys, %4 m2 walkable, %5 islands")
+        .arg(seconds, 0, 'f', 1).arg(sum.tiles).arg(sum.polys).arg(sum.area, 0, 'f', 0).arg(isl.size());
+    statusBar()->showMessage(msg, 10000);
+    log(msg);
+    if (reference_) onCompare();
+    updatePath();
+    if (!autoScreenshot_.isEmpty()) {
+        glWidget_->fitToVisible();
+        glWidget_->grabFramebuffer().save(autoScreenshot_);
+        log("Screenshot: " + autoScreenshot_);
+        QApplication::quit();
     }
 }
 
@@ -682,21 +812,34 @@ void EditorWindow::onStatsChanged() {
 // Object list / selection / delete
 // ---------------------------------------------------------------------------
 
+QString EditorWindow::objectItemText(int i) const {
+    const auto& obj = geometry_.objects[i];
+    const char* tag = obj.geometry && obj.carve ? "G+C" : obj.geometry ? "G" : obj.carve ? "C" : "-";
+    const bool edited = navmesh::current_role(obj) != navmesh::ObjectRole::Auto;
+    return QString("[%1] %2%3 %4 — %5 tris @ (%6, %7, %8)")
+        .arg(i).arg(tag).arg(edited ? "*" : "")
+        .arg(obj.label.empty() ? QString::fromStdString(obj.source + " " + obj.asset_path)
+                               : QString::fromStdString(obj.label))
+        .arg(obj.triangles.size())
+        .arg(static_cast<double>(obj.pos_x), 0, 'f', 1)
+        .arg(static_cast<double>(obj.pos_y), 0, 'f', 1)
+        .arg(static_cast<double>(obj.pos_z), 0, 'f', 1);
+}
+
+void EditorWindow::setRole(int idx, navmesh::ObjectRole role) {
+    if (idx < 0 || idx >= static_cast<int>(geometry_.objects.size())) return;
+    auto& obj = geometry_.objects[idx];
+    navmesh::set_role(obj, role);
+    glWidget_->setObjectRole(idx, obj);
+    if (idx < objectList_->count()) objectList_->item(idx)->setText(objectItemText(idx));
+    log(QString("[%1] %2 → %3").arg(idx).arg(QString::fromStdString(obj.label))
+        .arg(navmesh::role_name(role)));
+}
+
 void EditorWindow::populateObjectList() {
     objectList_->clear();
-    for (size_t i = 0; i < geometry_.objects.size(); ++i) {
-        const auto& obj = geometry_.objects[i];
-        QString label = QString("[%1] %2 — %3 tris @ (%4, %5, %6)")
-            .arg(i)
-            .arg(obj.label.empty()
-                ? QString::fromStdString(obj.source + " " + obj.asset_path)
-                : QString::fromStdString(obj.label))
-            .arg(obj.triangles.size())
-            .arg(static_cast<double>(obj.pos_x), 0, 'f', 1)
-            .arg(static_cast<double>(obj.pos_y), 0, 'f', 1)
-            .arg(static_cast<double>(obj.pos_z), 0, 'f', 1);
-        objectList_->addItem(label);
-    }
+    for (size_t i = 0; i < geometry_.objects.size(); ++i)
+        objectList_->addItem(objectItemText(static_cast<int>(i)));
 
     // Log all objects to console
     log(QString("--- %1 objects loaded ---").arg(geometry_.objects.size()));
@@ -775,10 +918,14 @@ void EditorWindow::onContextMenu(int objectIndex, QPoint globalPos) {
             glWidget_->setObjectVisible(objectIndex, !vis);
         });
 
-        menu.addAction("Delete Object", [this, objectIndex]() {
-            glWidget_->setSelectedIndex(objectIndex);
-            onDeleteSelected();
-        });
+        auto* roleMenu = menu.addMenu(QString("Role (now: %1)")
+            .arg(navmesh::role_name(navmesh::current_role(obj)) == std::string("auto")
+                ? QString("auto — %1").arg(obj.geometry && obj.carve ? "both" : obj.geometry ? "geometry"
+                                           : obj.carve ? "carve" : "ignore")
+                : QString(navmesh::role_name(navmesh::current_role(obj)))));
+        for (auto role : {navmesh::ObjectRole::Auto, navmesh::ObjectRole::Geometry, navmesh::ObjectRole::Carve,
+                          navmesh::ObjectRole::Both, navmesh::ObjectRole::Ignore})
+            roleMenu->addAction(navmesh::role_name(role), [this, objectIndex, role]() { setRole(objectIndex, role); });
     } else {
         menu.addAction("(no object under cursor)")->setEnabled(false);
     }
@@ -787,6 +934,180 @@ void EditorWindow::onContextMenu(int objectIndex, QPoint globalPos) {
     menu.addAction("Fit to Visible", [this]() { glWidget_->fitToVisible(); });
 
     menu.exec(globalPos);
+}
+
+// ---------------------------------------------------------------------------
+// CDClient, shipped meshes, edits, path test
+// ---------------------------------------------------------------------------
+
+void EditorWindow::onSetCdclient() {
+    QString path = qt_common::FileBrowserDialog::getOpenFileName(
+        this, "Select CDClient / CDServer SQLite Database", QString(),
+        "SQLite (*.sqlite *.db);;All Files (*)");
+    if (path.isEmpty()) return;
+    cdclientPath_ = path.toStdString();
+    QSettings().setValue("cdclient_path", path);
+    if (!cdclient_.client_root().empty()) setClientRoot(cdclient_.client_root().string());
+    else log("CDClient database set; now set the client root.");
+}
+
+void EditorWindow::onMatchShipped() {
+    QString path = qt_common::FileBrowserDialog::getOpenFileName(
+        this, "Shipped Navmesh to Match", currentZoneId_ ? QString("%1.bin").arg(currentZoneId_) : QString(),
+        "MSET Files (*.bin);;All Files (*)");
+    if (!path.isEmpty()) matchShipped(path.toStdString());
+}
+
+bool EditorWindow::matchShipped(const std::string& bin) {
+    const QString path = QString::fromStdString(bin);
+    try {
+        auto cfg = navmesh::config_like(bin, currentConfig());
+        applyConfig(cfg);
+        log(QString("Matched %1: cell %2, tile %3, agent h %4 r %5 climb %6")
+            .arg(path).arg(cfg.cell_size).arg(cfg.tile_size).arg(cfg.agent_height)
+            .arg(cfg.agent_radius).arg(cfg.agent_max_climb));
+        // Show it as the reference too.
+        if (dtNavMesh* ref = navmesh::read_mset(path.toStdString())) {
+            if (reference_) dtFreeNavMesh(reference_);
+            reference_ = ref;
+            glWidget_->loadReference(reference_);
+        }
+        return true;
+    } catch (const std::exception& e) {
+        QMessageBox::warning(this, "Match Error", QString::fromStdString(e.what()));
+        return false;
+    }
+}
+
+void EditorWindow::onClearGrid() {
+    grid_.has_origin = grid_.has_limit = false;
+    updateGridLabel();
+}
+
+void EditorWindow::onLoadReference() {
+    QString path = qt_common::FileBrowserDialog::getOpenFileName(
+        this, "Reference Navmesh", QString(), "MSET Files (*.bin);;All Files (*)");
+    if (path.isEmpty()) return;
+    dtNavMesh* ref = navmesh::read_mset(path.toStdString());
+    if (!ref) {
+        QMessageBox::warning(this, "Load Error", "Not an MSET navmesh: " + path);
+        return;
+    }
+    if (reference_) dtFreeNavMesh(reference_);
+    reference_ = ref;
+    glWidget_->loadReference(reference_);
+    log("Reference: " + path + "\n" + QString::fromStdString(navmesh::describe(navmesh::summarize(reference_))));
+    if (navmesh_) onCompare();
+}
+
+void EditorWindow::onCompare() {
+    if (!reference_ || !navmesh_) {
+        log("Compare needs a reference (File > Load Reference MSET) and a built or loaded navmesh.");
+        return;
+    }
+    const auto a = navmesh::summarize(reference_), b = navmesh::summarize(navmesh_);
+    const auto o = navmesh::compare_footprints(reference_, navmesh_, 0.5f);
+    log(QString("Compare (reference / current): tiles %1 / %2, polys %3 / %4, area %5 / %6 m2; "
+                "footprint IoU %7 (reference only %8 m2, current only %9 m2)")
+        .arg(a.tiles).arg(b.tiles).arg(a.polys).arg(b.polys).arg(a.area, 0, 'f', 0).arg(b.area, 0, 'f', 0)
+        .arg(o.iou(), 0, 'f', 3).arg(o.only_a * 0.25, 0, 'f', 0).arg(o.only_b * 0.25, 0, 'f', 0));
+}
+
+void EditorWindow::onLoadEdits() {
+    QString path = qt_common::FileBrowserDialog::getOpenFileName(
+        this, "Load Navmesh Edits", currentZoneId_ ? QString("%1.json").arg(currentZoneId_) : QString(),
+        "Navmesh Edits (*.json);;All Files (*)");
+    if (!path.isEmpty()) loadEditsFile(path.toStdString());
+}
+
+bool EditorWindow::loadEditsFile(const std::string& file) {
+    const QString path = QString::fromStdString(file);
+    try {
+        auto edits = navmesh::load_edits(file);
+        if (edits.zone && edits.zone != currentZoneId_) {
+            if (!loadZone(edits.zone)) return false;
+        }
+        if (edits.config) applyConfig(*edits.config);
+        for (auto& obj : geometry_.objects) navmesh::set_role(obj, navmesh::ObjectRole::Auto);
+        const int n = navmesh::apply_edits(geometry_, edits);
+        for (size_t i = 0; i < geometry_.objects.size(); ++i)
+            glWidget_->setObjectRole(static_cast<int>(i), geometry_.objects[i]);
+        populateObjectList();
+        log(QString("Edits loaded from %1: %2 of %3 object roles applied").arg(path).arg(n).arg(edits.roles.size()));
+        return true;
+    } catch (const std::exception& e) {
+        QMessageBox::warning(this, "Edits Error", QString::fromStdString(e.what()));
+        return false;
+    }
+}
+
+void EditorWindow::onSaveEdits() {
+    if (geometry_.objects.empty()) {
+        QMessageBox::warning(this, "No Zone", "Load a zone first.");
+        return;
+    }
+    QString path = qt_common::FileBrowserDialog::getSaveFileName(
+        this, "Save Navmesh Edits", QString("%1.json").arg(currentZoneId_),
+        "Navmesh Edits (*.json);;All Files (*)");
+    if (path.isEmpty()) return;
+    try {
+        auto cfg = currentConfig();
+        cfg.threads = 0;
+        auto edits = navmesh::collect_edits(geometry_, currentZoneId_, &cfg);
+        navmesh::save_edits(path.toStdString(), edits);
+        log(QString("Edits saved to %1 (%2 object roles)").arg(path).arg(edits.roles.size()));
+    } catch (const std::exception& e) {
+        QMessageBox::warning(this, "Edits Error", QString::fromStdString(e.what()));
+    }
+}
+
+void EditorWindow::onPathPoint(float x, float y, float z, bool isEnd) {
+    const float p[3] = {x, y, z};
+    if (isEnd) { std::copy(p, p + 3, pathEnd_); hasEnd_ = true; glWidget_->setPathEnd(p); }
+    else { std::copy(p, p + 3, pathStart_); hasStart_ = true; glWidget_->setPathStart(p); }
+    log(QString("Path %1 at (%2, %3, %4)").arg(isEnd ? "end" : "start")
+        .arg(x, 0, 'f', 2).arg(y, 0, 'f', 2).arg(z, 0, 'f', 2));
+    updatePath();
+}
+
+void EditorWindow::updatePath() {
+    glWidget_->setPath({});
+    if (!navmesh_ || !hasStart_ || !hasEnd_) return;
+    dtNavMeshQuery* q = dtAllocNavMeshQuery();
+    if (!q || dtStatusFailed(q->init(navmesh_, 4096))) { dtFreeNavMeshQuery(q); return; }
+    dtQueryFilter filter;
+    const float ext[3] = {2.0f, 4.0f, 2.0f};
+    dtPolyRef sref = 0, eref = 0;
+    float s[3], e[3];
+    q->findNearestPoly(pathStart_, ext, &filter, &sref, s);
+    q->findNearestPoly(pathEnd_, ext, &filter, &eref, e);
+    if (!sref || !eref) {
+        log(QString("Path: %1 is not on the navmesh").arg(!sref ? "start" : "end"));
+        dtFreeNavMeshQuery(q);
+        return;
+    }
+    std::vector<dtPolyRef> polys(4096);
+    int npolys = 0;
+    q->findPath(sref, eref, s, e, &filter, polys.data(), &npolys, static_cast<int>(polys.size()));
+    std::vector<float> straight(3 * 1024);
+    int nstraight = 0;
+    if (npolys > 0) {
+        float end[3] = {e[0], e[1], e[2]};
+        if (polys[npolys - 1] != eref) q->closestPointOnPoly(polys[npolys - 1], e, end, nullptr);
+        q->findStraightPath(s, end, polys.data(), npolys, straight.data(), nullptr, nullptr, &nstraight, 1024);
+    }
+    straight.resize(3 * nstraight);
+    double len = 0;
+    for (int i = 1; i < nstraight; ++i) {
+        const float* a = &straight[3 * (i - 1)];
+        const float* b = &straight[3 * i];
+        len += std::sqrt((b[0]-a[0])*(b[0]-a[0]) + (b[1]-a[1])*(b[1]-a[1]) + (b[2]-a[2])*(b[2]-a[2]));
+    }
+    const bool reached = npolys > 0 && polys[npolys - 1] == eref;
+    log(QString("Path: %1 polys, %2 corners, %3 m%4").arg(npolys).arg(nstraight).arg(len, 0, 'f', 1)
+        .arg(reached ? "" : " (end not reachable; partial path to the closest point)"));
+    glWidget_->setPath(std::move(straight));
+    dtFreeNavMeshQuery(q);
 }
 
 // ---------------------------------------------------------------------------
@@ -833,6 +1154,8 @@ void EditorWindow::saveSettings() {
     s.setValue("detail_sample_dist", detailSampleDistSpin_->value());
     s.setValue("detail_sample_max_error", detailSampleMaxErrorSpin_->value());
     s.setValue("max_verts_per_poly", maxVertsPerPolySpin_->value());
+    s.setValue("prune", pruneCheck_->isChecked());
+    s.setValue("threads", threadsSpin_->value());
     s.endGroup();
 }
 
@@ -866,6 +1189,10 @@ void EditorWindow::restoreSettings() {
         if (s.contains("max_verts_per_poly")) maxVertsPerPolySpin_->setValue(s.value("max_verts_per_poly").toInt());
         s.endGroup();
     }
+
+    cdclientPath_ = s.value("cdclient_path").toString().toStdString();
+    pruneCheck_->setChecked(s.value("recast/prune", false).toBool());
+    threadsSpin_->setValue(s.value("recast/threads", 0).toInt());
 
     // Client root — reopen CDClient and repopulate zone list
     QString clientRoot = s.value("client_root").toString();

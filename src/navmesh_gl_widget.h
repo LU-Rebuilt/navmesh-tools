@@ -37,6 +37,19 @@ public:
     // Load a built navmesh for display.
     void loadNavmesh(const dtNavMesh* mesh);
 
+    // A second mesh (e.g. a shipped .bin) drawn as a magenta outline for comparison.
+    void loadReference(const dtNavMesh* mesh);
+
+    // Colour a source object by its role: geometry (grey/brown), carve (red),
+    // both (orange), ignored (faint).
+    void setObjectRole(int idx, const navmesh::ObjectGeo& obj);
+
+    // Path test: start/end markers and the straight path between them.
+    void setPathStart(const float* p);
+    void setPathEnd(const float* p);
+    void setPath(std::vector<float> points);
+    void clearPath();
+
     // Clear all geometry.
     void clear();
 
@@ -54,22 +67,31 @@ public:
 
     bool showSourceGeo_ = true;
     bool showNavmesh_ = true;
+    bool showReference_ = true;
 
 signals:
     void statsChanged();
     void objectSelected(int index);
     void objectDeleted(int index);
     void contextMenuRequested(int objectIndex, QPoint globalPos);
+    // Shift+click (start) or Ctrl+click (end) on the navmesh or geometry.
+    void pathPointPicked(float x, float y, float z, bool isEnd);
 
 protected:
+    void mouseReleaseEvent(QMouseEvent* event) override;
     void drawBackground() override;
     void drawOverlay() override;
     bool shouldDrawMesh(int idx) const override;
 
 private:
-    void buildNavmeshMeshes(const dtNavMesh* mesh);
+    void buildNavmeshMeshes(const dtNavMesh* mesh, std::vector<gl_viewport::RenderMesh>& out, bool count);
+    bool pickPoint(int x, int y, float* out) const;
 
     std::vector<gl_viewport::RenderMesh> navMeshes_; // navmesh polygons (separate from source)
+    std::vector<gl_viewport::RenderMesh> refMeshes_; // reference navmesh
+    bool hasStart_ = false, hasEnd_ = false;
+    float start_[3] = {0, 0, 0}, end_[3] = {0, 0, 0};
+    std::vector<float> path_;
     EditorStats stats_;
     int terrainIdx_ = -1;
 };

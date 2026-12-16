@@ -8,6 +8,7 @@
 #include "navmesh_gl_widget.h"
 #include "cdclient_db.h"
 #include "recast_builder.h"
+#include "zone_edits.h"
 #include "zone_geometry.h"
 
 #include <QMainWindow>
@@ -21,6 +22,8 @@
 #include <QTextEdit>
 #include <QAction>
 #include <QMenu>
+#include <QCheckBox>
+#include <QThread>
 
 struct dtNavMesh;
 
@@ -41,6 +44,15 @@ public:
     // Load an existing MSET navmesh file.
     bool loadMset(const std::string& path);
 
+    // Command-line helpers: use this CDClient database; take settings, grid and
+    // reference from a shipped .bin; apply an edits file; build; and save a
+    // screenshot of the viewport (then quit) once the build is done.
+    void setCdclientPath(const std::string& path) { cdclientPath_ = path; }
+    bool matchShipped(const std::string& bin);
+    bool loadEditsFile(const std::string& path);
+    void generate() { onGenerate(); }
+    void setAutoScreenshot(const QString& png) { autoScreenshot_ = png; }
+
 private slots:
     void onSetClientRoot();
     void onZoneSelected(int index);
@@ -52,12 +64,31 @@ private slots:
     void onObjectListClicked(int row);
     void onDeleteSelected();
     void onContextMenu(int objectIndex, QPoint globalPos);
+    void onSetCdclient();
+    void onMatchShipped();
+    void onClearGrid();
+    void onLoadReference();
+    void onCompare();
+    void onLoadEdits();
+    void onSaveEdits();
+    void onPathPoint(float x, float y, float z, bool isEnd);
 
 private:
     void closeEvent(QCloseEvent* event) override;
 
     // Read current Recast config from the UI spinboxes.
     navmesh::BuildConfig currentConfig() const;
+    // Put a config into the UI.
+    void applyConfig(const navmesh::BuildConfig& cfg);
+
+    // Give an object a role and refresh its colour and list entry.
+    void setRole(int idx, navmesh::ObjectRole role);
+    QString objectItemText(int idx) const;
+    void updateGridLabel();
+    // Re-run the path test on the current navmesh.
+    void updatePath();
+    // Install a freshly built navmesh.
+    void finishBuild(dtNavMesh* mesh, double seconds, const QString& error);
 
     // Create the parameter panel dock widget.
     QWidget* createParamPanel();
@@ -85,7 +116,22 @@ private:
     // Current loaded state
     navmesh::ZoneGeometry geometry_;
     dtNavMesh* navmesh_ = nullptr;
+    dtNavMesh* reference_ = nullptr;
     uint32_t currentZoneId_ = 0;
+    std::string cdclientPath_;          // explicit CDClient sqlite (else found under res/)
+    QThread* buildThread_ = nullptr;
+    QString autoScreenshot_;
+    QPushButton* genBtn_ = nullptr;
+
+    // Tile grid from a shipped .bin (origin / extent), prune, threads
+    navmesh::BuildConfig grid_;
+    QLabel* gridLabel_ = nullptr;
+    QCheckBox* pruneCheck_ = nullptr;
+    QSpinBox* threadsSpin_ = nullptr;
+
+    // Path test
+    bool hasStart_ = false, hasEnd_ = false;
+    float pathStart_[3] = {0, 0, 0}, pathEnd_[3] = {0, 0, 0};
 
     // Zone selector widgets
     QPushButton* clientRootBtn_ = nullptr;
