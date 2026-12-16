@@ -60,6 +60,24 @@ static void obj_add_triangle(ObjectGeo& obj, int a, int b, int c) {
     obj.triangles.push_back({a, b, c});
 }
 
+// Fraction of an object's surface area that is near horizontal (facing up or
+// down within 45 degrees): high for a flat slab, low for a wall or post.
+static float flat_area_share(const ObjectGeo& obj) {
+    double flat = 0, total = 0;
+    for (const auto& t : obj.triangles) {
+        const auto& a = obj.vertices[t.a];
+        const auto& b = obj.vertices[t.b];
+        const auto& c = obj.vertices[t.c];
+        const double ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z;
+        const double vx = c.x - a.x, vy = c.y - a.y, vz = c.z - a.z;
+        const double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+        const double len = std::sqrt(nx * nx + ny * ny + nz * nz);
+        total += len;
+        if (len > 0 && std::fabs(ny) / len >= 0.7071) flat += len;
+    }
+    return total > 0 ? static_cast<float>(flat / total) : 0.0f;
+}
+
 // Move geometry built around the origin to its placement: scale, rotate by the
 // quaternion, then translate.
 static void place(ObjectGeo& obj, const Placement& at) {
@@ -547,15 +565,26 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         }
         if (obj.triangles.empty()) { skipped++; continue; }
 
+        // An invisible slab lying flat (most of its surface facing up or down) is
+        // not a wall: carving it cuts out the walkable ground it lies in or
+        // under. It is left out of the mesh instead. Making it walkable
+        // geometry was tried and adds invisible ceilings and ledges (1000, 1001).
+        bool geometry_final = geometry;
+        if (carve_reason.rfind("invisible blocker", 0) == 0 && flat_area_share(obj) >= 0.5f) {
+            carve_reason.clear();
+            skipped++; continue;
+        }
+        const bool carve_final = !carve_reason.empty();
+
         obj.lot = inst.lot;
         obj.object_id = inst.object_id;
-        obj.auto_geometry = geometry;
-        obj.auto_carve = carve;
+        obj.auto_geometry = geometry_final;
+        obj.auto_carve = carve_final;
         if (obj.label.empty()) obj.label = "LOT " + std::to_string(inst.lot) + " — " + obj.asset_path;
-        obj.geometry = geometry;
-        obj.carve = carve;
+        obj.geometry = geometry_final;
+        obj.carve = carve_final;
         obj.carve_reason = carve_reason;
-        if (carve) { geo.carvers++; obj.label += " [carve: " + carve_reason + "]"; }
+        if (carve_final) { geo.carvers++; obj.label += " [carve: " + carve_reason + "]"; }
         geo.objects.push_back(std::move(obj));
         geo.objects_with_geo++;
     }

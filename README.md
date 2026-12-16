@@ -65,7 +65,9 @@ same mesh.
     (`PeGameWorld::SetupCollisionFilter`, see `src/collision_filter.cpp`);
   - invisible solid collision: `misc_phys_*` and other invisible blocking
     boxes, and objects placed with `renderDisabled=1`. They are walls, not
-    floors.
+    floors. An invisible slab lying flat (most of its surface facing up or
+    down) is neither carved nor walkable: carving it would cut out the ground
+    it lies in.
 - Each carver is carved as the convex hull of each connected piece of its
   shape, from its bottom (less the climb height) to its top.
 - **Cropping** to the play area: with `--like`, only the shipped mesh's tiles
@@ -88,7 +90,7 @@ one of them with `--like` gives:
 | Zone | Tiles (shipped / built) | Polys | Walkable m² | Footprint IoU | Build s |
 |---|---|---|---|---|---|
 | 1000 | 6280 / 6271 | 9515 / 9607 | 65478 / 67372 | 0.978 | 5 |
-| 1001 | 6346 / 6128 | 8613 / 8276 | 61237 / 58942 | 0.955 | 5 |
+| 1001 | 6346 / 6195 | 8613 / 8673 | 61237 / 61092 | 0.966 | 5 |
 | 1100 | 9134 / 9011 | 19502 / 20567 | 759810 / 900380 | 0.762 | 11 |
 | 1101 | 2125 / 2101 | 7652 / 8528 | 389373 / 425765 | 0.771 | 4 |
 | 1102 | 343 / 181 | 1119 / 715 | 50115 / 19557 | 0.303 | 1 |
@@ -98,7 +100,7 @@ one of them with `--like` gives:
 | 1200 | 8829 / 8829 | 23137 / 30907 | 766428 / 1708610 | 0.817 | 18 |
 | 1201 | 3831 / 3701 | 7080 / 8870 | 74591 / 110226 | 0.763 | 4 |
 | 1203 | 14773 / 14396 | 18380 / 17714 | 922973 / 915915 | 0.967 | 12 |
-| 1204 | 10132 / 8900 | 12432 / 13591 | 189519 / 199499 | 0.726 | 5 |
+| 1204 | 10132 / 9049 | 12432 / 13776 | 189519 / 202854 | 0.740 | 5 |
 | 1250 | 1254 / 1193 | 1815 / 1833 | 66878 / 65150 | 0.750 | 1 |
 | 1251 | 714 / 646 | 1136 / 1076 | 31957 / 39107 | 0.702 | 1 |
 | 1260 | 13430 / 13430 | 16462 / 26451 | 1224051 / 1870159 | 0.960 | 15 |
@@ -109,7 +111,7 @@ one of them with `--like` gives:
 | 1403 | 1444 / 1444 | 4540 / 3941 | 1111337 / 1107074 | 0.994 | 8 |
 | 1450 | 1326 / 395 | 2248 / 1098 | 82298 / 16405 | 0.191 | 1 |
 | 1600 | 1075 / 897 | 2201 / 1614 | 67854 / 51161 | 0.815 | 2 |
-| 1601 | 2107 / 1653 | 4567 / 3465 | 81723 / 66935 | 0.458 | 2 |
+| 1601 | 2107 / 1769 | 4567 / 3622 | 81723 / 75845 | 0.520 | 2 |
 | 1602 | 2601 / 2448 | 3535 / 4247 | 157052 / 141131 | 0.841 | 8 |
 | 1603 | 3901 / 3893 | 5564 / 7235 | 227457 / 266185 | 0.852 | 7 |
 | 1604 | 4700 / 4234 | 12553 / 11203 | 266905 / 266412 | 0.781 | 6 |
@@ -130,6 +132,8 @@ so they are a reference, not ground truth:
 - Forbidden Valley (1400) was baked without its terrain; `edits/1400.json`
   ignores it (IoU 0.67 → 0.78).
 - 1102 is the same map file as 1150.
+- 1601 is a LEGO Universe Partner (LUP) world. Its shipped mesh looks rough,
+  and the remaining difference is mostly at edges and ledges.
 
 ## Visual editor
 
