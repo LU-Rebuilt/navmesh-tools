@@ -108,6 +108,18 @@ void CdClientDb::open(const std::filesystem::path& client_root) {
     std::cerr << "CDClient loaded: " << db_path << "\n";
 }
 
+void CdClientDb::open(const std::filesystem::path& client_root, const std::filesystem::path& sqlite_path) {
+    namespace fs = std::filesystem;
+    if (!fs::exists(sqlite_path)) throw std::runtime_error("No such CDClient database: " + sqlite_path.string());
+    client_root_ = fs::exists(client_root / "res") ? client_root : client_root.parent_path();
+    sqlite3* raw_db = nullptr;
+    if (sqlite3_open_v2(sqlite_path.string().c_str(), &raw_db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        if (raw_db) sqlite3_close(raw_db);
+        throw std::runtime_error("Cannot open CDClient: " + sqlite_path.string());
+    }
+    db_.reset(raw_db);
+}
+
 bool CdClientDb::is_open() const {
     return db_ != nullptr;
 }
@@ -138,11 +150,11 @@ LotAsset CdClientDb::resolve_lot(uint32_t lot) const {
     // Prefer type 3 (static) over type 1 by ordering.
     {
         auto stmt = prepare(db_.get(),
-            "SELECT pc.physics_asset, cr.component_type, pc.\"static\" "
+            "SELECT pc.physics_asset, cr.component_type, pc.\"static\", pc.collisionGroup "
             "FROM PhysicsComponent pc "
             "INNER JOIN ComponentsRegistry cr ON cr.component_id = pc.id "
-            "WHERE cr.id = ? AND cr.component_type IN (1, 3) "
-            "ORDER BY cr.component_type DESC "
+            "WHERE cr.id = ? AND cr.component_type IN (1, 3, 40) "
+            "ORDER BY CASE cr.component_type WHEN 3 THEN 0 WHEN 1 THEN 1 ELSE 2 END "
             "LIMIT 1");
         sqlite3_bind_int(stmt.get(), 1, static_cast<int>(lot));
 
@@ -150,6 +162,7 @@ LotAsset CdClientDb::resolve_lot(uint32_t lot) const {
             result.physics_asset = col_text(stmt.get(), 0);
             result.physics_component_type = sqlite3_column_int(stmt.get(), 1);
             result.is_static = sqlite3_column_double(stmt.get(), 2) >= 1.0;
+            result.collision_group = sqlite3_column_int(stmt.get(), 3);
         }
     }
 
@@ -183,11 +196,11 @@ std::unordered_map<uint32_t, LotAsset> CdClientDb::resolve_lots(
                       unique_lots.end());
 
     auto phys_stmt = prepare(db_.get(),
-        "SELECT pc.physics_asset, cr.component_type, pc.\"static\" "
+        "SELECT pc.physics_asset, cr.component_type, pc.\"static\", pc.collisionGroup "
         "FROM PhysicsComponent pc "
         "INNER JOIN ComponentsRegistry cr ON cr.component_id = pc.id "
-        "WHERE cr.id = ? AND cr.component_type IN (1, 3) "
-        "ORDER BY cr.component_type DESC "
+        "WHERE cr.id = ? AND cr.component_type IN (1, 3, 40) "
+        "ORDER BY CASE cr.component_type WHEN 3 THEN 0 WHEN 1 THEN 1 ELSE 2 END "
         "LIMIT 1");
 
     auto render_stmt = prepare(db_.get(),
@@ -206,6 +219,7 @@ std::unordered_map<uint32_t, LotAsset> CdClientDb::resolve_lots(
             asset.physics_asset = col_text(phys_stmt.get(), 0);
             asset.physics_component_type = sqlite3_column_int(phys_stmt.get(), 1);
             asset.is_static = sqlite3_column_double(phys_stmt.get(), 2) >= 1.0;
+            asset.collision_group = sqlite3_column_int(phys_stmt.get(), 3);
         }
 
         // Render
@@ -215,7 +229,7 @@ std::unordered_map<uint32_t, LotAsset> CdClientDb::resolve_lots(
             asset.render_asset = col_text(render_stmt.get(), 0);
         }
 
-        if (!asset.physics_asset.empty() || !asset.render_asset.empty()) {
+        if (!asset.physics_asset.empty() || !asset.render_asset.empty() || asset.physics_component_type) {
             results[lot] = std::move(asset);
         }
     }

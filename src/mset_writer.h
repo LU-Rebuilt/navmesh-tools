@@ -8,7 +8,7 @@
 #include <filesystem>
 #include <vector>
 
-struct dtNavMesh;
+#include <DetourNavMesh.h>
 
 namespace navmesh {
 
@@ -33,12 +33,13 @@ dtNavMesh* read_mset(const std::filesystem::path& input_path);
 
 // Read an MSET file and return raw tile data for inspection/editing.
 struct MsetTile {
-    uint64_t tile_ref = 0;
+    dtTileRef tile_ref = 0;  // 32-bit: DLU builds Detour without DT_POLYREF64
     std::vector<uint8_t> data;
 };
 
 struct MsetFile {
     NavMeshSetHeader header;
+    dtNavMeshParams params{};
     std::vector<MsetTile> tiles;
 };
 

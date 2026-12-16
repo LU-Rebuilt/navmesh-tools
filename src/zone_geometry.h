@@ -25,6 +25,7 @@ struct NavTriangle {
 // Per-object geometry chunk — tracks which triangles belong to which object.
 struct ObjectGeo {
     uint32_t lot = 0;
+    uint64_t object_id = 0;  // LVL object id (0 for terrain); the key edits use
     float pos_x = 0, pos_y = 0, pos_z = 0;
     float scale = 1.0f;
     std::string source;      // "terrain", "hkx", "nif", "primitive"
@@ -34,6 +35,16 @@ struct ObjectGeo {
     // Geometry owned by this object (self-contained, world space)
     std::vector<NavVertex> vertices;
     std::vector<NavTriangle> triangles;
+
+    // How the build uses it: rasterized as walkable/blocking geometry, and/or
+    // carved out of the navmesh (nothing the server walks may go there).
+    bool geometry = true;
+    bool carve = false;
+    std::string carve_reason;   // "navmesh_carver", "carver_only", "enemy blocker (group N)"
+
+    // What the rules above decided, before any edit (see zone_edits.h).
+    bool auto_geometry = true;
+    bool auto_carve = false;
 };
 
 struct ZoneGeometry {
@@ -47,8 +58,14 @@ struct ZoneGeometry {
     int prim_tris = 0;
     int total_objects = 0;
     int objects_with_geo = 0;
+    int carvers = 0;
 
-    // Merge all object geometry into flat vertex/triangle arrays for Recast.
+    // Points the navmesh must reach: the zone's spawn point and every placed
+    // object that is not itself geometry (spawners, NPCs, interactables...).
+    // A build that prunes keeps only pieces of the mesh under one of these.
+    std::vector<NavVertex> seeds;
+
+    // Merge geometry objects into flat vertex/triangle arrays for Recast.
     // Call this after loading or after deleting objects.
     void merge(std::vector<NavVertex>& out_verts,
                std::vector<NavTriangle>& out_tris,
@@ -59,19 +76,24 @@ struct ZoneGeometry {
 // LUZ → terrain + LVL scenes → CDClient LOT resolution → HKX / NIF loading.
 ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id);
 
+// The zone's .luz from ZoneTable.zoneName (folder case ignored); empty if missing.
+std::filesystem::path find_zone_file(const CdClientDb& cdclient, uint32_t zone_id);
+
 // Load just terrain heightmap triangles from a .raw file.
 // Returns an ObjectGeo for the terrain.
 ObjectGeo load_terrain(const std::filesystem::path& raw_path);
 
-// Load HKX collision shapes from a single .hkx file.
-// Returns an ObjectGeo with the collision triangles.
-ObjectGeo load_hkx_collision(const std::filesystem::path& hkx_path,
-                              float pos_x = 0, float pos_y = 0, float pos_z = 0,
-                              float scale = 1.0f);
+// An object's placement from its LVL entry: world = T * R * S.
+struct Placement {
+    float pos[3] = {0, 0, 0};
+    float rot[4] = {0, 0, 0, 1};   // quaternion x, y, z, w
+    float scale = 1.0f;
+};
 
-// Load NIF mesh geometry from a single .nif file.
-ObjectGeo load_nif_mesh(const std::filesystem::path& nif_path,
-                         float pos_x = 0, float pos_y = 0, float pos_z = 0,
-                         float scale = 1.0f);
+// Load HKX collision shapes from a single .hkx file, placed in the world.
+ObjectGeo load_hkx_collision(const std::filesystem::path& hkx_path, const Placement& at = {});
+
+// Load NIF mesh geometry from a single .nif file, placed in the world.
+ObjectGeo load_nif_mesh(const std::filesystem::path& nif_path, const Placement& at = {});
 
 } // namespace navmesh

@@ -32,6 +32,27 @@ set(RECASTNAVIGATION_TESTS OFF CACHE BOOL "" FORCE)
 set(RECASTNAVIGATION_EXAMPLES OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(recastnavigation)
 
+# Everything but the UI: zone geometry, Recast build, MSET I/O, stats.
+add_library(navmesh_core STATIC
+    src/zone_geometry.cpp src/zone_geometry.h
+    src/recast_builder.cpp src/recast_builder.h
+    src/mset_writer.cpp src/mset_writer.h
+    src/cdclient_db.cpp src/cdclient_db.h
+    src/collision_filter.cpp src/collision_filter.h
+    src/navmesh_stats.cpp src/navmesh_stats.h
+    src/zone_edits.cpp src/zone_edits.h
+)
+target_include_directories(navmesh_core PUBLIC src)
+target_link_libraries(navmesh_core PUBLIC
+    lu_assets nlohmann_json::nlohmann_json SQLite::SQLite3 RecastNavigation::Recast RecastNavigation::Detour
+)
+
+find_package(Threads REQUIRED)
+target_link_libraries(navmesh_core PUBLIC Threads::Threads)
+
+add_executable(navmesh_cli src/navmesh_cli.cpp)
+target_link_libraries(navmesh_cli PRIVATE navmesh_core)
+
 find_package(Qt6 REQUIRED COMPONENTS Widgets OpenGLWidgets)
 find_package(OpenGL REQUIRED)
 set(CMAKE_AUTOMOC ON)
@@ -40,13 +61,5 @@ add_executable(navmesh_editor
     src/navmesh_editor.cpp
     src/editor_window.cpp src/editor_window.h
     src/navmesh_gl_widget.cpp src/navmesh_gl_widget.h
-    src/zone_geometry.cpp src/zone_geometry.h
-    src/recast_builder.cpp src/recast_builder.h
-    src/mset_writer.cpp src/mset_writer.h
-    src/cdclient_db.cpp src/cdclient_db.h
 )
-target_link_libraries(navmesh_editor PRIVATE
-    gl_viewport lu_assets qt_common SQLite::SQLite3
-    RecastNavigation::Recast RecastNavigation::Detour
-)
-target_include_directories(navmesh_editor PRIVATE src)
+target_link_libraries(navmesh_editor PRIVATE navmesh_core gl_viewport qt_common)

@@ -106,9 +106,7 @@ MsetFile read_mset_raw(const std::filesystem::path& input_path) {
     if (mset.header.magic != NAVMESHSET_MAGIC)
         throw std::runtime_error("Not an MSET file: " + input_path.string());
 
-    // Skip dtNavMeshParams
-    dtNavMeshParams params;
-    f.read(reinterpret_cast<char*>(&params), sizeof(params));
+    f.read(reinterpret_cast<char*>(&mset.params), sizeof(mset.params));
 
     for (int i = 0; i < mset.header.num_tiles; ++i) {
         MsetTile tile;

@@ -4,6 +4,7 @@
 #include "zone_geometry.h"
 
 #include <cstdint>
+#include <filesystem>
 
 struct dtNavMesh;
 struct rcConfig;
@@ -26,9 +27,38 @@ struct BuildConfig {
     float detail_sample_dist     = 6.0f;
     float detail_sample_max_error = 1.0f;
     int max_verts_per_poly = 6;
+
+    // Tile grid origin (x, z). When unset the grid starts at the geometry's
+    // minimum corner; set it to a shipped .bin's origin to get the same grid.
+    bool has_origin = false;
+    float origin[3] = {0, 0, 0};
+
+    // Far corner (x, z) of the tile grid. When unset the grid runs to the
+    // geometry's far corner; config_like sets it to the shipped mesh's extent,
+    // whose builders cut some zones (properties) down to their playable part.
+    bool has_limit = false;
+    float limit[3] = {0, 0, 0};
+
+    // Worker threads for tile builds (0 = hardware concurrency).
+    int threads = 0;
+
+    // Keep only the pieces of the mesh reachable from the geometry's seeds
+    // (each seed snaps to the nearest polygon within seed_extent). Drops the
+    // tops of walls and other surfaces nothing can get to.
+    bool prune = false;
+    float seed_extent[3] = {2.0f, 4.0f, 2.0f};
 };
 
+// Parameters to reproduce a shipped DarkflameServer .bin: its cell size (from
+// the tiles' quantization factor), tile size, grid origin and extent, and the
+// agent height/radius/climb most of its tiles were baked with.
+BuildConfig config_like(const std::filesystem::path& shipped_bin, const BuildConfig& base = {});
+
 // Build a tiled Detour navmesh from zone geometry.
+// Objects with `geometry` are rasterized; objects with `carve` have the area
+// under and inside them (each connected piece's convex hull, from its bottom
+// minus the max climb to its top) removed before the walkable area is eroded
+// by the agent radius, so agents keep that distance from them.
 // Returns a fully built navmesh. Caller owns it (free with dtFreeNavMesh).
 dtNavMesh* build_navmesh(const ZoneGeometry& geo, const BuildConfig& cfg);
 

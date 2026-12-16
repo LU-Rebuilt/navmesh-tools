@@ -1,258 +1,548 @@
 #include "recast_builder.h"
+#include "mset_writer.h"
 
 #include <Recast.h>
 #include <DetourNavMesh.h>
 #include <DetourNavMeshBuilder.h>
+#include <DetourNavMeshQuery.h>
 
-#include <cstring>
+#include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstring>
 #include <iostream>
+#include <map>
+#include <mutex>
+#include <numeric>
+#include <stdexcept>
+#include <thread>
 #include <vector>
 
 namespace navmesh {
 
-// Build a single tile at grid position (tx, tz).
-static bool build_tile(const std::vector<NavVertex>& verts,
-                        const std::vector<NavTriangle>& tris,
-                        const BuildConfig& cfg,
-                        dtNavMesh* navmesh, int tx, int tz,
-                        const float* bmin, const float* bmax) {
+namespace {
+
+// A carved area: a convex polygon in XZ and a height range.
+struct CarveVolume {
+    std::vector<float> verts;   // x, y, z per vertex (y unused)
+    float hmin = 0, hmax = 0;
+    float bmin[2] = {0, 0}, bmax[2] = {0, 0};
+};
+
+// Convex hull (monotone chain) of points in XZ, counter-clockwise.
+std::vector<std::pair<float, float>> hull_xz(std::vector<std::pair<float, float>> p) {
+    std::sort(p.begin(), p.end());
+    p.erase(std::unique(p.begin(), p.end()), p.end());
+    if (p.size() < 3) return p;
+    auto cross = [](const auto& o, const auto& a, const auto& b) {
+        return (a.first - o.first) * (b.second - o.second) - (a.second - o.second) * (b.first - o.first);
+    };
+    std::vector<std::pair<float, float>> h(2 * p.size());
+    size_t k = 0;
+    for (size_t i = 0; i < p.size(); ++i) {
+        while (k >= 2 && cross(h[k - 2], h[k - 1], p[i]) <= 0) --k;
+        h[k++] = p[i];
+    }
+    for (size_t i = p.size() - 1, t = k + 1; i > 0; --i) {
+        while (k >= t && cross(h[k - 2], h[k - 1], p[i - 1]) <= 0) --k;
+        h[k++] = p[i - 1];
+    }
+    h.resize(k - 1);
+    return h;
+}
+
+// One carve volume per connected piece of each carving object.
+std::vector<CarveVolume> carve_volumes(const ZoneGeometry& geo, float climb) {
+    std::vector<CarveVolume> out;
+    for (const auto& obj : geo.objects) {
+        if (!obj.carve || obj.vertices.empty()) continue;
+        std::vector<int> parent(obj.vertices.size());
+        std::iota(parent.begin(), parent.end(), 0);
+        auto find = [&](int x) { while (parent[x] != x) x = parent[x] = parent[parent[x]]; return x; };
+        for (const auto& t : obj.triangles) {
+            parent[find(t.a)] = find(t.b);
+            parent[find(t.b)] = find(t.c);
+        }
+        std::map<int, std::vector<int>> pieces;
+        for (const auto& t : obj.triangles)
+            for (int v : {t.a, t.b, t.c}) pieces[find(v)].push_back(v);
+        for (auto& [root, idx] : pieces) {
+            std::vector<std::pair<float, float>> pts;
+            float ymin = 1e30f, ymax = -1e30f;
+            for (int i : idx) {
+                const auto& v = obj.vertices[i];
+                pts.emplace_back(v.x, v.z);
+                ymin = std::min(ymin, v.y);
+                ymax = std::max(ymax, v.y);
+            }
+            auto h = hull_xz(std::move(pts));
+            if (h.size() < 3) continue;
+            CarveVolume cv;
+            cv.hmin = ymin - climb;
+            cv.hmax = ymax;
+            cv.bmin[0] = cv.bmin[1] = 1e30f;
+            cv.bmax[0] = cv.bmax[1] = -1e30f;
+            for (const auto& [x, z] : h) {
+                cv.verts.insert(cv.verts.end(), {x, 0.0f, z});
+                cv.bmin[0] = std::min(cv.bmin[0], x); cv.bmax[0] = std::max(cv.bmax[0], x);
+                cv.bmin[1] = std::min(cv.bmin[1], z); cv.bmax[1] = std::max(cv.bmax[1], z);
+            }
+            out.push_back(std::move(cv));
+        }
+    }
+    return out;
+}
+
+// Triangles bucketed by the tile cells their XZ bounds touch.
+struct TriGrid {
+    float orig[2];
+    float cell;
+    int w = 0, h = 0;
+    std::vector<std::vector<int>> cells;
+};
+
+TriGrid bucket(const std::vector<NavVertex>& v, const std::vector<NavTriangle>& t,
+               const float* orig, float cell, int w, int h) {
+    TriGrid g;
+    g.orig[0] = orig[0]; g.orig[1] = orig[2];
+    g.cell = cell; g.w = w; g.h = h;
+    g.cells.resize(static_cast<size_t>(w) * h);
+    for (int i = 0; i < static_cast<int>(t.size()); ++i) {
+        const NavVertex* p[3] = {&v[t[i].a], &v[t[i].b], &v[t[i].c]};
+        float x0 = std::min({p[0]->x, p[1]->x, p[2]->x}), x1 = std::max({p[0]->x, p[1]->x, p[2]->x});
+        float z0 = std::min({p[0]->z, p[1]->z, p[2]->z}), z1 = std::max({p[0]->z, p[1]->z, p[2]->z});
+        int cx0 = std::max(0, static_cast<int>(std::floor((x0 - g.orig[0]) / cell)));
+        int cx1 = std::min(w - 1, static_cast<int>(std::floor((x1 - g.orig[0]) / cell)));
+        int cz0 = std::max(0, static_cast<int>(std::floor((z0 - g.orig[1]) / cell)));
+        int cz1 = std::min(h - 1, static_cast<int>(std::floor((z1 - g.orig[1]) / cell)));
+        for (int z = cz0; z <= cz1; ++z)
+            for (int x = cx0; x <= cx1; ++x) g.cells[static_cast<size_t>(z) * w + x].push_back(i);
+    }
+    return g;
+}
+
+struct TileData {
+    int tx = 0, tz = 0;
+    unsigned char* data = nullptr;
+    int size = 0;
+    int polys = 0;
+    bool clipped = false;
+};
+
+// Drop the polygons of a tile's poly mesh (and their detail meshes) that are
+// not in `keep`, renumbering neighbours and dropping unused vertices.
+void prune_poly_mesh(rcPolyMesh& pm, rcPolyMeshDetail& dm, const std::vector<uint8_t>& keep) {
+    const int nvp = pm.nvp;
+    std::vector<int> pmap(pm.npolys, -1);
+    int n = 0;
+    for (int i = 0; i < pm.npolys; ++i)
+        if (keep[i]) pmap[i] = n++;
+    std::vector<int> vmap(pm.nverts, -1);
+    for (int i = 0; i < pm.npolys; ++i) {
+        if (!keep[i]) continue;
+        for (int j = 0; j < nvp; ++j) {
+            const unsigned short v = pm.polys[i * 2 * nvp + j];
+            if (v != RC_MESH_NULL_IDX) vmap[v] = 0;
+        }
+    }
+    int nv = 0;
+    for (int v = 0; v < pm.nverts; ++v) {
+        if (vmap[v] < 0) continue;
+        vmap[v] = nv;
+        std::memmove(&pm.verts[nv * 3], &pm.verts[v * 3], 3 * sizeof(unsigned short));
+        ++nv;
+    }
+    for (int i = 0; i < pm.npolys; ++i) {
+        const int d = pmap[i];
+        if (d < 0) continue;
+        unsigned short* src = &pm.polys[i * 2 * nvp];
+        unsigned short* dst = &pm.polys[d * 2 * nvp];
+        for (int j = 0; j < nvp; ++j) {
+            const unsigned short v = src[j];
+            dst[j] = v == RC_MESH_NULL_IDX ? RC_MESH_NULL_IDX : static_cast<unsigned short>(vmap[v]);
+        }
+        for (int j = 0; j < nvp; ++j) {
+            unsigned short nei = src[nvp + j];
+            if (nei != RC_MESH_NULL_IDX && !(nei & 0x8000))
+                nei = pmap[nei] < 0 ? RC_MESH_NULL_IDX : static_cast<unsigned short>(pmap[nei]);
+            dst[nvp + j] = nei;
+        }
+        pm.regs[d] = pm.regs[i];
+        pm.flags[d] = pm.flags[i];
+        pm.areas[d] = pm.areas[i];
+        std::memmove(&dm.meshes[d * 4], &dm.meshes[i * 4], 4 * sizeof(unsigned int));
+    }
+    pm.npolys = n;
+    pm.nverts = nv;
+    dm.nmeshes = n;
+}
+
+// Build one tile's Detour data, or nothing if the tile has no walkable area.
+TileData build_tile(const std::vector<NavVertex>& verts, const std::vector<NavTriangle>& tris,
+                    const TriGrid& grid, const std::vector<CarveVolume>& carves,
+                    const BuildConfig& cfg, int tx, int tz, const float* orig, const float* bmax,
+                    const std::vector<uint8_t>* keep = nullptr) {
+    TileData out{tx, tz};
     const float cs = cfg.cell_size;
     const float ch = cfg.cell_height;
     const int ts = cfg.tile_size;
-    const float tcs = ts * cs; // tile world size
+    const float tcs = ts * cs;
 
-    // Tile bounds with border padding
-    int borderSize = static_cast<int>(std::ceil(cfg.agent_radius / cs)) + 3;
-    float border = borderSize * cs;
+    rcConfig rc;
+    std::memset(&rc, 0, sizeof(rc));
+    rc.cs = cs;
+    rc.ch = ch;
+    rc.walkableSlopeAngle = cfg.agent_max_slope;
+    rc.walkableHeight = static_cast<int>(std::ceil(cfg.agent_height / ch));
+    rc.walkableClimb = static_cast<int>(std::floor(cfg.agent_max_climb / ch));
+    rc.walkableRadius = static_cast<int>(std::ceil(cfg.agent_radius / cs));
+    rc.maxEdgeLen = static_cast<int>(cfg.edge_max_len / cs);
+    rc.maxSimplificationError = cfg.edge_max_error;
+    rc.minRegionArea = cfg.region_min_size * cfg.region_min_size;
+    rc.mergeRegionArea = cfg.region_merge_size * cfg.region_merge_size;
+    rc.maxVertsPerPoly = cfg.max_verts_per_poly;
+    rc.tileSize = ts;
+    rc.borderSize = rc.walkableRadius + 3;
+    rc.width = ts + rc.borderSize * 2;
+    rc.height = ts + rc.borderSize * 2;
+    rc.detailSampleDist = cfg.detail_sample_dist < 0.9f ? 0 : cs * cfg.detail_sample_dist;
+    rc.detailSampleMaxError = ch * cfg.detail_sample_max_error;
+    const float border = rc.borderSize * cs;
+    rc.bmin[0] = orig[0] + tx * tcs - border;
+    rc.bmin[2] = orig[2] + tz * tcs - border;
+    rc.bmax[0] = orig[0] + (tx + 1) * tcs + border;
+    rc.bmax[2] = orig[2] + (tz + 1) * tcs + border;
 
-    float tileBmin[3], tileBmax[3];
-    tileBmin[0] = bmin[0] + tx * tcs - border;
-    tileBmin[1] = bmin[1];
-    tileBmin[2] = bmin[2] + tz * tcs - border;
-    tileBmax[0] = bmin[0] + (tx + 1) * tcs + border;
-    tileBmax[1] = bmax[1];
-    tileBmax[2] = bmin[2] + (tz + 1) * tcs + border;
+    // The triangles near this tile.
+    std::vector<int> ids;
+    {
+        int cx0 = std::max(0, static_cast<int>(std::floor((rc.bmin[0] - grid.orig[0]) / grid.cell)));
+        int cx1 = std::min(grid.w - 1, static_cast<int>(std::floor((rc.bmax[0] - grid.orig[0]) / grid.cell)));
+        int cz0 = std::max(0, static_cast<int>(std::floor((rc.bmin[2] - grid.orig[1]) / grid.cell)));
+        int cz1 = std::min(grid.h - 1, static_cast<int>(std::floor((rc.bmax[2] - grid.orig[1]) / grid.cell)));
+        for (int z = cz0; z <= cz1; ++z)
+            for (int x = cx0; x <= cx1; ++x) {
+                const auto& c = grid.cells[static_cast<size_t>(z) * grid.w + x];
+                ids.insert(ids.end(), c.begin(), c.end());
+            }
+        std::sort(ids.begin(), ids.end());
+        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    }
+    if (ids.empty()) return out;
+    std::vector<int> tile_tris;
+    tile_tris.reserve(ids.size() * 3);
+    float ymin = 1e30f, ymax = -1e30f;
+    for (int i : ids) {
+        tile_tris.insert(tile_tris.end(), {tris[i].a, tris[i].b, tris[i].c});
+        for (int vi : {tris[i].a, tris[i].b, tris[i].c}) {
+            ymin = std::min(ymin, verts[vi].y);
+            ymax = std::max(ymax, verts[vi].y);
+        }
+    }
+    // The tile's own height range: spans store heights in RC_SPAN_HEIGHT_BITS
+    // (8191 cells), too little for a whole zone at fine cell heights. Snap the
+    // floor to the cell grid so neighbouring tiles agree on heights.
+    rc.bmin[1] = orig[1] + std::floor((ymin - orig[1]) / ch) * ch - ch;
+    rc.bmax[1] = ymax + cfg.agent_height + ch;
+    // A tile taller than that keeps its top: geometry more than ~8000 cells
+    // below the highest surface in the same column of tiles (an unused flat
+    // terrain far under a zone, say) is left out.
+    const float max_span = (RC_SPAN_MAX_HEIGHT - 64) * ch;
+    if (rc.bmax[1] - rc.bmin[1] > max_span) {
+        rc.bmin[1] = orig[1] + std::floor((rc.bmax[1] - max_span - orig[1]) / ch) * ch;
+        out.clipped = true;
+    }
+    (void)bmax;
+    const int ntris = static_cast<int>(ids.size());
 
-    // Recast config
-    rcConfig rc_cfg;
-    std::memset(&rc_cfg, 0, sizeof(rc_cfg));
-    rc_cfg.cs = cs;
-    rc_cfg.ch = ch;
-    rc_cfg.walkableSlopeAngle = cfg.agent_max_slope;
-    rc_cfg.walkableHeight = static_cast<int>(std::ceil(cfg.agent_height / ch));
-    rc_cfg.walkableClimb = static_cast<int>(std::floor(cfg.agent_max_climb / ch));
-    rc_cfg.walkableRadius = static_cast<int>(std::ceil(cfg.agent_radius / cs));
-    rc_cfg.maxEdgeLen = static_cast<int>(cfg.edge_max_len / cs);
-    rc_cfg.maxSimplificationError = cfg.edge_max_error;
-    rc_cfg.minRegionArea = cfg.region_min_size * cfg.region_min_size;
-    rc_cfg.mergeRegionArea = cfg.region_merge_size * cfg.region_merge_size;
-    rc_cfg.maxVertsPerPoly = cfg.max_verts_per_poly;
-    rc_cfg.tileSize = ts;
-    rc_cfg.borderSize = borderSize;
-    rc_cfg.width = ts + borderSize * 2;
-    rc_cfg.height = ts + borderSize * 2;
-    rc_cfg.detailSampleDist = cfg.detail_sample_dist < 0.9f ? 0 : cs * cfg.detail_sample_dist;
-    rc_cfg.detailSampleMaxError = ch * cfg.detail_sample_max_error;
-    rcVcopy(rc_cfg.bmin, tileBmin);
-    rcVcopy(rc_cfg.bmax, tileBmax);
-
-    rcContext ctx;
-
-    // Rasterize
+    rcContext ctx(false);
     rcHeightfield* hf = rcAllocHeightfield();
-    if (!hf || !rcCreateHeightfield(&ctx, *hf, rc_cfg.width, rc_cfg.height,
-                                     rc_cfg.bmin, rc_cfg.bmax, cs, ch)) {
+    if (!hf || !rcCreateHeightfield(&ctx, *hf, rc.width, rc.height, rc.bmin, rc.bmax, cs, ch)) {
         rcFreeHeightField(hf);
-        return false;
+        return out;
     }
-
-    const int ntris = static_cast<int>(tris.size());
-    std::vector<unsigned char> areas(ntris, 0);
-
     const float* v = reinterpret_cast<const float*>(verts.data());
-    const int* t = reinterpret_cast<const int*>(tris.data());
-    rcMarkWalkableTriangles(&ctx, rc_cfg.walkableSlopeAngle, v,
-                            static_cast<int>(verts.size()), t, ntris, areas.data());
-    if (!rcRasterizeTriangles(&ctx, v, static_cast<int>(verts.size()),
-                               t, areas.data(), ntris, *hf, rc_cfg.walkableClimb)) {
-        rcFreeHeightField(hf);
-        return false;
+    const int nv = static_cast<int>(verts.size());
+    std::vector<unsigned char> areas(ntris, 0);
+    rcMarkWalkableTriangles(&ctx, rc.walkableSlopeAngle, v, nv, tile_tris.data(), ntris, areas.data());
+    bool ok = rcRasterizeTriangles(&ctx, v, nv, tile_tris.data(), areas.data(), ntris, *hf, rc.walkableClimb);
+    if (ok) {
+        rcFilterLowHangingWalkableObstacles(&ctx, rc.walkableClimb, *hf);
+        rcFilterLedgeSpans(&ctx, rc.walkableHeight, rc.walkableClimb, *hf);
+        rcFilterWalkableLowHeightSpans(&ctx, rc.walkableHeight, *hf);
     }
-
-    // Filter
-    rcFilterLowHangingWalkableObstacles(&ctx, rc_cfg.walkableClimb, *hf);
-    rcFilterLedgeSpans(&ctx, rc_cfg.walkableHeight, rc_cfg.walkableClimb, *hf);
-    rcFilterWalkableLowHeightSpans(&ctx, rc_cfg.walkableHeight, *hf);
-
-    // Compact heightfield
-    rcCompactHeightfield* chf = rcAllocCompactHeightfield();
-    if (!chf || !rcBuildCompactHeightfield(&ctx, rc_cfg.walkableHeight, rc_cfg.walkableClimb,
-                                            *hf, *chf)) {
-        rcFreeHeightField(hf);
-        rcFreeCompactHeightfield(chf);
-        return false;
-    }
+    rcCompactHeightfield* chf = ok ? rcAllocCompactHeightfield() : nullptr;
+    ok = chf && rcBuildCompactHeightfield(&ctx, rc.walkableHeight, rc.walkableClimb, *hf, *chf);
     rcFreeHeightField(hf);
 
-    if (!rcErodeWalkableArea(&ctx, rc_cfg.walkableRadius, *chf)) {
-        rcFreeCompactHeightfield(chf);
-        return false;
+    if (ok) {
+        // Carve before eroding, so the erosion keeps agents off the carved edges.
+        for (const auto& cv : carves) {
+            if (cv.bmax[0] < rc.bmin[0] || cv.bmin[0] > rc.bmax[0] ||
+                cv.bmax[1] < rc.bmin[2] || cv.bmin[1] > rc.bmax[2]) continue;
+            rcMarkConvexPolyArea(&ctx, cv.verts.data(), static_cast<int>(cv.verts.size() / 3),
+                                 cv.hmin, cv.hmax, RC_NULL_AREA, *chf);
+        }
+        ok = rcErodeWalkableArea(&ctx, rc.walkableRadius, *chf) && rcBuildDistanceField(&ctx, *chf) &&
+             rcBuildRegions(&ctx, *chf, rc.borderSize, rc.minRegionArea, rc.mergeRegionArea);
     }
-
-    // Build regions
-    if (!rcBuildDistanceField(&ctx, *chf)) {
-        rcFreeCompactHeightfield(chf);
-        return false;
-    }
-    if (!rcBuildRegions(&ctx, *chf, rc_cfg.borderSize, rc_cfg.minRegionArea,
-                         rc_cfg.mergeRegionArea)) {
-        rcFreeCompactHeightfield(chf);
-        return false;
-    }
-
-    // Contours
-    rcContourSet* cset = rcAllocContourSet();
-    if (!cset || !rcBuildContours(&ctx, *chf, rc_cfg.maxSimplificationError,
-                                   rc_cfg.maxEdgeLen, *cset)) {
-        rcFreeCompactHeightfield(chf);
-        rcFreeContourSet(cset);
-        return false;
-    }
-
-    // Poly mesh
-    rcPolyMesh* pmesh = rcAllocPolyMesh();
-    if (!pmesh || !rcBuildPolyMesh(&ctx, *cset, rc_cfg.maxVertsPerPoly, *pmesh)) {
-        rcFreeCompactHeightfield(chf);
-        rcFreeContourSet(cset);
-        rcFreePolyMesh(pmesh);
-        return false;
-    }
-
-    // Detail mesh
-    rcPolyMeshDetail* dmesh = rcAllocPolyMeshDetail();
-    if (!dmesh || !rcBuildPolyMeshDetail(&ctx, *pmesh, *chf,
-                                          rc_cfg.detailSampleDist,
-                                          rc_cfg.detailSampleMaxError, *dmesh)) {
-        rcFreeCompactHeightfield(chf);
-        rcFreeContourSet(cset);
-        rcFreePolyMesh(pmesh);
-        rcFreePolyMeshDetail(dmesh);
-        return false;
-    }
-
+    rcContourSet* cset = ok ? rcAllocContourSet() : nullptr;
+    ok = cset && rcBuildContours(&ctx, *chf, rc.maxSimplificationError, rc.maxEdgeLen, *cset);
+    rcPolyMesh* pmesh = ok ? rcAllocPolyMesh() : nullptr;
+    ok = pmesh && rcBuildPolyMesh(&ctx, *cset, rc.maxVertsPerPoly, *pmesh);
+    rcPolyMeshDetail* dmesh = ok ? rcAllocPolyMeshDetail() : nullptr;
+    ok = dmesh && rcBuildPolyMeshDetail(&ctx, *pmesh, *chf, rc.detailSampleDist, rc.detailSampleMaxError, *dmesh);
     rcFreeCompactHeightfield(chf);
     rcFreeContourSet(cset);
 
-    // Set poly flags (all walkable)
-    for (int i = 0; i < pmesh->npolys; ++i) {
-        pmesh->flags[i] = 1;
+    if (ok && keep && static_cast<int>(keep->size()) == pmesh->npolys) prune_poly_mesh(*pmesh, *dmesh, *keep);
+    if (ok && pmesh->npolys > 0) {
+        for (int i = 0; i < pmesh->npolys; ++i) pmesh->flags[i] = 1;
+        dtNavMeshCreateParams params;
+        std::memset(&params, 0, sizeof(params));
+        params.verts = pmesh->verts;
+        params.vertCount = pmesh->nverts;
+        params.polys = pmesh->polys;
+        params.polyAreas = pmesh->areas;
+        params.polyFlags = pmesh->flags;
+        params.polyCount = pmesh->npolys;
+        params.nvp = pmesh->nvp;
+        params.detailMeshes = dmesh->meshes;
+        params.detailVerts = dmesh->verts;
+        params.detailVertsCount = dmesh->nverts;
+        params.detailTris = dmesh->tris;
+        params.detailTriCount = dmesh->ntris;
+        params.walkableHeight = cfg.agent_height;
+        params.walkableRadius = cfg.agent_radius;
+        params.walkableClimb = cfg.agent_max_climb;
+        params.tileX = tx;
+        params.tileY = tz;
+        params.tileLayer = 0;
+        rcVcopy(params.bmin, pmesh->bmin);
+        rcVcopy(params.bmax, pmesh->bmax);
+        params.cs = cs;
+        params.ch = ch;
+        params.buildBvTree = true;
+        if (dtCreateNavMeshData(&params, &out.data, &out.size)) out.polys = pmesh->npolys;
     }
-
-    // Create Detour tile data
-    dtNavMeshCreateParams params;
-    std::memset(&params, 0, sizeof(params));
-    params.verts = pmesh->verts;
-    params.vertCount = pmesh->nverts;
-    params.polys = pmesh->polys;
-    params.polyAreas = pmesh->areas;
-    params.polyFlags = pmesh->flags;
-    params.polyCount = pmesh->npolys;
-    params.nvp = pmesh->nvp;
-    params.detailMeshes = dmesh->meshes;
-    params.detailVerts = dmesh->verts;
-    params.detailVertsCount = dmesh->nverts;
-    params.detailTris = dmesh->tris;
-    params.detailTriCount = dmesh->ntris;
-    params.walkableHeight = cfg.agent_height;
-    params.walkableRadius = cfg.agent_radius;
-    params.walkableClimb = cfg.agent_max_climb;
-    params.tileX = tx;
-    params.tileY = tz;
-    params.tileLayer = 0;
-    rcVcopy(params.bmin, pmesh->bmin);
-    rcVcopy(params.bmax, pmesh->bmax);
-    params.cs = cs;
-    params.ch = ch;
-    params.buildBvTree = true;
-
-    unsigned char* navData = nullptr;
-    int navDataSize = 0;
-    if (!dtCreateNavMeshData(&params, &navData, &navDataSize)) {
-        rcFreePolyMesh(pmesh);
-        rcFreePolyMeshDetail(dmesh);
-        return false;
-    }
-
     rcFreePolyMesh(pmesh);
     rcFreePolyMeshDetail(dmesh);
-
-    dtStatus status = navmesh->addTile(navData, navDataSize, DT_TILE_FREE_DATA, 0, nullptr);
-    if (dtStatusFailed(status)) {
-        dtFree(navData);
-        return false;
-    }
-
-    return true;
+    return out;
 }
 
+int ilog2_ceil(unsigned v) {
+    int r = 0;
+    while ((1u << r) < v) ++r;
+    return r;
+}
+
+// A navmesh holding the tiles. Its tile and poly bits fit what was built; 32-bit
+// refs leave 22 bits for both (Detour needs at least 10 salt bits). With `own`
+// the mesh frees the tile data (on failure too); else it only borrows it.
+dtNavMesh* make_navmesh(const std::vector<TileData>& tiles, const float* orig, float tcs, bool own) {
+    int max_polys = 1;
+    for (const auto& td : tiles) max_polys = std::max(max_polys, td.polys);
+    const int poly_bits = ilog2_ceil(static_cast<unsigned>(max_polys));
+    const int tile_bits = ilog2_ceil(static_cast<unsigned>(std::max<size_t>(1, tiles.size())));
+    auto fail = [&](const std::string& why) {
+        if (own) for (const auto& td : tiles) dtFree(td.data);
+        throw std::runtime_error(why);
+    };
+    if (tile_bits + poly_bits > 22)
+        fail("navmesh too large for 32-bit refs: " + std::to_string(tiles.size()) + " tiles, up to " +
+             std::to_string(max_polys) + " polys per tile");
+    dtNavMeshParams np;
+    std::memset(&np, 0, sizeof(np));
+    rcVcopy(np.orig, orig);
+    np.tileWidth = tcs;
+    np.tileHeight = tcs;
+    np.maxTiles = 1 << tile_bits;
+    np.maxPolys = 1 << poly_bits;
+    dtNavMesh* mesh = dtAllocNavMesh();
+    if (!mesh || dtStatusFailed(mesh->init(&np))) {
+        dtFreeNavMesh(mesh);
+        fail("failed to initialize navmesh");
+    }
+    for (const auto& td : tiles)
+        if (dtStatusFailed(mesh->addTile(td.data, td.size, own ? DT_TILE_FREE_DATA : 0, 0, nullptr)) && own)
+            dtFree(td.data);
+    return mesh;
+}
+
+} // namespace
+
 dtNavMesh* build_navmesh(const ZoneGeometry& geo, const BuildConfig& cfg) {
-    // Merge per-object geometry into flat arrays
     std::vector<NavVertex> verts;
     std::vector<NavTriangle> tris;
     float bmin[3], bmax[3];
     geo.merge(verts, tris, bmin, bmax);
+    if (verts.empty() || tris.empty()) throw std::runtime_error("No geometry to build navmesh from");
 
-    if (verts.empty() || tris.empty()) {
-        throw std::runtime_error("No geometry to build navmesh from");
+    const float tcs = cfg.tile_size * cfg.cell_size;
+    float orig[3] = {bmin[0], bmin[1], bmin[2]};
+    if (cfg.has_origin) {
+        orig[0] = cfg.origin[0];
+        orig[2] = cfg.origin[2];
+        orig[1] = std::min(bmin[1], cfg.origin[1]);
     }
-
-    const float cs = cfg.cell_size;
-    const int ts = cfg.tile_size;
-    const float tcs = ts * cs;
-
-    int gw = static_cast<int>(std::ceil((bmax[0] - bmin[0]) / tcs));
-    int gh = static_cast<int>(std::ceil((bmax[2] - bmin[2]) / tcs));
-    if (gw <= 0) gw = 1;
-    if (gh <= 0) gh = 1;
-
-    std::cerr << "Building navmesh: " << gw << "x" << gh << " tiles ("
-              << gw * gh << " total)\n";
-
-    dtNavMeshParams navParams;
-    std::memset(&navParams, 0, sizeof(navParams));
-    rcVcopy(navParams.orig, bmin);
-    navParams.tileWidth = tcs;
-    navParams.tileHeight = tcs;
-    navParams.maxTiles = gw * gh;
-    navParams.maxPolys = 1 << 14;
-
-    dtNavMesh* navmesh = dtAllocNavMesh();
-    if (!navmesh) throw std::runtime_error("Failed to allocate navmesh");
-
-    dtStatus status = navmesh->init(&navParams);
-    if (dtStatusFailed(status)) {
-        dtFreeNavMesh(navmesh);
-        throw std::runtime_error("Failed to initialize navmesh");
+    // Tiles from the origin to the far edge of the geometry (none before the origin).
+    float far_x = bmax[0], far_z = bmax[2];
+    if (cfg.has_limit) {
+        far_x = std::min(far_x, cfg.limit[0]);
+        far_z = std::min(far_z, cfg.limit[2]);
     }
+    const int gw = std::max(1, static_cast<int>(std::ceil((far_x - orig[0]) / tcs - 1e-3f)));
+    const int gh = std::max(1, static_cast<int>(std::ceil((far_z - orig[2]) / tcs - 1e-3f)));
+    const TriGrid grid = bucket(verts, tris, orig, tcs, gw, gh);
+    const auto carves = carve_volumes(geo, cfg.agent_max_climb);
 
-    int built = 0;
-    for (int tz = 0; tz < gh; ++tz) {
-        for (int tx = 0; tx < gw; ++tx) {
-            if (build_tile(verts, tris, cfg, navmesh, tx, tz, bmin, bmax)) {
-                ++built;
+    std::cerr << "Building navmesh: " << gw << "x" << gh << " tiles, " << tris.size() << " triangles, "
+              << carves.size() << " carve volumes\n";
+
+    std::vector<TileData> built;
+    std::mutex mu;
+    std::atomic<int> next{0};
+    std::atomic<int> clipped{0};
+    int nthreads = cfg.threads > 0 ? cfg.threads : static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+    std::vector<std::thread> pool;
+    for (int t = 0; t < nthreads; ++t) {
+        pool.emplace_back([&] {
+            for (int i = next++; i < gw * gh; i = next++) {
+                TileData td = build_tile(verts, tris, grid, carves, cfg, i % gw, i / gw, orig, bmax);
+                if (td.clipped) ++clipped;
+                if (td.data) {
+                    std::lock_guard<std::mutex> lock(mu);
+                    built.push_back(td);
+                }
+            }
+        });
+    }
+    for (auto& th : pool) th.join();
+    std::sort(built.begin(), built.end(), [](const TileData& a, const TileData& b) {
+        return a.tz != b.tz ? a.tz < b.tz : a.tx < b.tx;
+    });
+
+    if (cfg.prune && !geo.seeds.empty()) {
+        // Which polygons the seeds reach, on a mesh that borrows the tile data.
+        dtNavMesh* tmp = make_navmesh(built, orig, tcs, false);
+        const dtNavMesh* ctmp = tmp;
+        dtNavMeshQuery* q = dtAllocNavMeshQuery();
+        q->init(tmp, 64);
+        dtQueryFilter filter;
+        std::vector<std::vector<uint8_t>> reach(tmp->getMaxTiles());
+        for (int i = 0; i < tmp->getMaxTiles(); ++i) {
+            const dtMeshTile* t = ctmp->getTile(i);
+            if (t && t->header) reach[i].assign(t->header->polyCount, 0);
+        }
+        std::vector<dtPolyRef> stack;
+        int seeded = 0;
+        for (const auto& sp : geo.seeds) {
+            const float p[3] = {sp.x, sp.y, sp.z};
+            dtPolyRef ref = 0;
+            float nearest[3];
+            if (dtStatusFailed(q->findNearestPoly(p, cfg.seed_extent, &filter, &ref, nearest)) || !ref) continue;
+            unsigned salt, it, ip;
+            tmp->decodePolyId(ref, salt, it, ip);
+            if (reach[it][ip]) continue;
+            reach[it][ip] = 1;
+            ++seeded;
+            stack.push_back(ref);
+            while (!stack.empty()) {
+                const dtPolyRef r = stack.back();
+                stack.pop_back();
+                const dtMeshTile* tile = nullptr;
+                const dtPoly* poly = nullptr;
+                tmp->getTileAndPolyByRefUnsafe(r, &tile, &poly);
+                for (unsigned l = poly->firstLink; l != DT_NULL_LINK; l = tile->links[l].next) {
+                    const dtPolyRef nref = tile->links[l].ref;
+                    if (!nref) continue;
+                    tmp->decodePolyId(nref, salt, it, ip);
+                    if (!reach[it][ip]) {
+                        reach[it][ip] = 1;
+                        stack.push_back(nref);
+                    }
+                }
             }
         }
+        // Keep whole tiles, rebuild partly reached ones without the rest.
+        std::vector<TileData> kept;
+        std::vector<std::pair<TileData, std::vector<uint8_t>>> partial;
+        for (auto& td : built) {
+            const dtMeshTile* t = ctmp->getTileAt(td.tx, td.tz, 0);
+            const auto& mask = reach[ctmp->decodePolyIdTile(ctmp->getPolyRefBase(t))];
+            const int n = static_cast<int>(std::count(mask.begin(), mask.end(), 1));
+            if (n == static_cast<int>(mask.size())) kept.push_back(td);
+            else if (n == 0) dtFree(td.data);
+            else partial.emplace_back(td, mask);
+        }
+        dtFreeNavMeshQuery(q);
+        dtFreeNavMesh(tmp);
+        std::atomic<size_t> pnext{0};
+        pool.clear();
+        for (int t = 0; t < nthreads; ++t) {
+            pool.emplace_back([&] {
+                for (size_t i = pnext++; i < partial.size(); i = pnext++) {
+                    auto& [old, mask] = partial[i];
+                    TileData td = build_tile(verts, tris, grid, carves, cfg, old.tx, old.tz, orig, bmax, &mask);
+                    dtFree(old.data);
+                    if (td.data) {
+                        std::lock_guard<std::mutex> lock(mu);
+                        kept.push_back(td);
+                    }
+                }
+            });
+        }
+        for (auto& th : pool) th.join();
+        std::cerr << "Pruned to what " << seeded << " of " << geo.seeds.size() << " seeds reach: " << kept.size()
+                  << " of " << built.size() << " tiles (" << partial.size() << " rebuilt)\n";
+        built = std::move(kept);
+        std::sort(built.begin(), built.end(), [](const TileData& a, const TileData& b) {
+            return a.tz != b.tz ? a.tz < b.tz : a.tx < b.tx;
+        });
     }
 
-    std::cerr << "Built " << built << "/" << gw * gh << " tiles\n";
+    dtNavMesh* navmesh = make_navmesh(built, orig, tcs, true);
+    std::cerr << "Built " << built.size() << " tiles of " << gw * gh << "\n";
+    if (clipped)
+        std::cerr << "  " << clipped << " tiles spanned more height than Recast can hold; only their top "
+                  << (RC_SPAN_MAX_HEIGHT - 64) * cfg.cell_height << " m was used\n";
     return navmesh;
+}
+
+BuildConfig config_like(const std::filesystem::path& shipped_bin, const BuildConfig& base) {
+    MsetFile mset = read_mset_raw(shipped_bin);
+    if (mset.tiles.empty()) throw std::runtime_error("No tiles in " + shipped_bin.string());
+    BuildConfig cfg = base;
+    cfg.has_limit = true;
+    cfg.limit[0] = cfg.limit[2] = -1e30f;
+    std::map<std::tuple<float, float, float>, int> agents;
+    float quant = 0;
+    for (const auto& t : mset.tiles) {
+        if (t.data.size() < sizeof(dtMeshHeader)) continue;
+        dtMeshHeader h;
+        std::memcpy(&h, t.data.data(), sizeof(h));
+        agents[{h.walkableHeight, h.walkableRadius, h.walkableClimb}] += 1;
+        cfg.limit[0] = std::max(cfg.limit[0], h.bmax[0]);
+        cfg.limit[2] = std::max(cfg.limit[2], h.bmax[2]);
+        quant = h.bvQuantFactor;
+    }
+    auto best = std::max_element(agents.begin(), agents.end(),
+                                 [](const auto& a, const auto& b) { return a.second < b.second; });
+    cfg.agent_height = std::get<0>(best->first);
+    cfg.agent_radius = std::get<1>(best->first);
+    cfg.agent_max_climb = std::get<2>(best->first);
+    if (quant > 0) cfg.cell_size = 1.0f / quant;
+    cfg.tile_size = static_cast<int>(std::lround(mset.params.tileWidth / cfg.cell_size));
+    cfg.has_origin = true;
+    cfg.origin[0] = mset.params.orig[0];
+    cfg.origin[1] = mset.params.orig[1];
+    cfg.origin[2] = mset.params.orig[2];
+    return cfg;
 }
 
 NavmeshStats get_navmesh_stats(const dtNavMesh* mesh) {
     NavmeshStats stats;
     if (!mesh) return stats;
-
     for (int i = 0; i < mesh->getMaxTiles(); ++i) {
         const dtMeshTile* tile = mesh->getTile(i);
         if (!tile || !tile->header) continue;

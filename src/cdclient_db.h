@@ -30,8 +30,12 @@ struct LotAsset {
     uint32_t lot = 0;
     std::string physics_asset;   // HKX path (empty if none)
     std::string render_asset;    // NIF path (empty if none)
-    int physics_component_type = 0; // ComponentsRegistry component_type (3=Simple, 0=none found)
+    // ComponentsRegistry component_type of the physics component used:
+    // 3 = SimplePhysics (solid), 1 = ControllablePhysics, 40 = PhantomPhysics
+    // (a volume nothing collides with), 0 = none.
+    int physics_component_type = 0;
     bool is_static = false;      // PhysicsComponent.static field
+    int32_t collision_group = 0; // PhysicsComponent.collisionGroup
 };
 
 class CdClientDb {
@@ -43,6 +47,9 @@ public:
     // client_root is the root of the client install (parent of res/).
     // Searches for cdclient.sqlite / CDClient.sqlite / CDServer.sqlite in res/.
     void open(const std::filesystem::path& client_root);
+    // Open with an explicit CDClient SQLite file (e.g. a server's CDServer.sqlite),
+    // for a client folder that has none.
+    void open(const std::filesystem::path& client_root, const std::filesystem::path& sqlite_path);
 
     bool is_open() const;
 
