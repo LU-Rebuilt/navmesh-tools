@@ -60,24 +60,6 @@ static void obj_add_triangle(ObjectGeo& obj, int a, int b, int c) {
     obj.triangles.push_back({a, b, c});
 }
 
-// Fraction of an object's surface area that is near horizontal (facing up or
-// down within 45 degrees): high for a flat slab, low for a wall or post.
-static float flat_area_share(const ObjectGeo& obj) {
-    double flat = 0, total = 0;
-    for (const auto& t : obj.triangles) {
-        const auto& a = obj.vertices[t.a];
-        const auto& b = obj.vertices[t.b];
-        const auto& c = obj.vertices[t.c];
-        const double ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z;
-        const double vx = c.x - a.x, vy = c.y - a.y, vz = c.z - a.z;
-        const double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-        const double len = std::sqrt(nx * nx + ny * ny + nz * nz);
-        total += len;
-        if (len > 0 && std::fabs(ny) / len >= 0.7071) flat += len;
-    }
-    return total > 0 ? static_cast<float>(flat / total) : 0.0f;
-}
-
 // Move geometry built around the origin to its placement: scale, rotate by the
 // quaternion, then translate.
 static void place(ObjectGeo& obj, const Placement& at) {
@@ -217,6 +199,10 @@ struct ObjectLdfSettings {
     bool carver_only = false;      // carve only: the client never loads it
     bool has_group_override = false;
     int32_t collision_group = 0;   // CollisionGroupID, replaces PhysicsComponent.collisionGroup
+    // surfaceType: the walking surface material that
+    // LWOSimplePhysicsComponent::LoadConfigData (0x00c7b750) reads. Levels set
+    // it on collision meant to be stood on, such as an invisible ice floor.
+    bool has_surface_type = false;
     int primitive_type = -1;
     float primitive_x = 0, primitive_y = 0, primitive_z = 0;
 };
@@ -240,6 +226,7 @@ static ObjectLdfSettings parse_ldf_settings(const lu::assets::LvlObject& obj) {
         else if (k == "add_to_navmesh") s.add_to_navmesh = ldf_true(v);
         else if (k == "navmesh_carver") s.navmesh_carver = ldf_true(v);
         else if (k == "carver_only") s.carver_only = ldf_true(v);
+        else if (k == "surfaceType") s.has_surface_type = true;
         else if (k == "CollisionGroupID") { s.has_group_override = true; s.collision_group = std::atoi(v.c_str()); }
         else if (k == "primitiveModelType") s.primitive_type = std::atoi(v.c_str());
         else if (k == "primitiveModelValueX") s.primitive_x = static_cast<float>(std::atof(v.c_str()));
@@ -526,8 +513,11 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         // Invisible solid collision (blocking volumes: misc_phys_* boxes, invisible
         // boxes, renderDisabled primitives) is a wall, not a floor: carving it
         // keeps walkers out without making its top or underside walkable.
+        // One the level gives a surfaceType is a floor (a walking surface
+        // material) and is walkable geometry instead.
         const bool invisible = ldf.render_disabled || (asset && is_invisible_render(asset->render_asset));
-        if (carve_reason.empty() && solid && invisible && touches_walkers(static_cast<uint32_t>(group)) &&
+        const bool invisible_floor = invisible && ldf.has_surface_type;
+        if (carve_reason.empty() && solid && invisible && !invisible_floor && touches_walkers(static_cast<uint32_t>(group)) &&
             inst.node_ok && !ldf.no_physics && !ldf.ignore_collision && ldf.create_physics)
             carve_reason = "invisible blocker (group " + std::to_string(group) + ")";
         const bool carve = !carve_reason.empty();
@@ -536,7 +526,7 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         // objects, which it does not load), unless the level opts it out with
         // add_to_navmesh=0. Phantoms (40) and trigger shapes are volumes
         // nothing stands on.
-        const bool geometry = !invisible && inst.node_ok && !ldf.carver_only && !ldf.intangible && !ldf.no_physics &&
+        const bool geometry = (!invisible || invisible_floor) && inst.node_ok && !ldf.carver_only && !ldf.intangible && !ldf.no_physics &&
                               !ldf.ignore_collision && ldf.create_physics && ldf.add_to_navmesh && asset &&
                               (asset->physics_component_type == 3 || asset->physics_component_type == 1) &&
                               !is_trigger_asset(asset->physics_asset) && !is_trigger_asset(asset->render_asset) &&
@@ -565,26 +555,15 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         }
         if (obj.triangles.empty()) { skipped++; continue; }
 
-        // An invisible slab lying flat (most of its surface facing up or down) is
-        // not a wall: carving it cuts out the walkable ground it lies in or
-        // under. It is left out of the mesh instead. Making it walkable
-        // geometry was tried and adds invisible ceilings and ledges (1000, 1001).
-        bool geometry_final = geometry;
-        if (carve_reason.rfind("invisible blocker", 0) == 0 && flat_area_share(obj) >= 0.5f) {
-            carve_reason.clear();
-            skipped++; continue;
-        }
-        const bool carve_final = !carve_reason.empty();
-
         obj.lot = inst.lot;
         obj.object_id = inst.object_id;
-        obj.auto_geometry = geometry_final;
-        obj.auto_carve = carve_final;
+        obj.auto_geometry = geometry;
+        obj.auto_carve = carve;
         if (obj.label.empty()) obj.label = "LOT " + std::to_string(inst.lot) + " — " + obj.asset_path;
-        obj.geometry = geometry_final;
-        obj.carve = carve_final;
+        obj.geometry = geometry;
+        obj.carve = carve;
         obj.carve_reason = carve_reason;
-        if (carve_final) { geo.carvers++; obj.label += " [carve: " + carve_reason + "]"; }
+        if (carve) { geo.carvers++; obj.label += " [carve: " + carve_reason + "]"; }
         geo.objects.push_back(std::move(obj));
         geo.objects_with_geo++;
     }
