@@ -4,7 +4,8 @@
 //   navmesh_cli inspect <file.bin>
 //   navmesh_cli build --client <root> --cdclient <CDServer.sqlite> --zone <id>
 //                     [--like shipped.bin] [--threads N] [--cell S] [--tile N]
-//                     [--radius R] [--height H] [--climb C] [--slope deg] [--prune 0|1] -o <out.bin>
+//                     [--radius R] [--height H] [--climb C] [--slope deg] [--prune 0|1]
+//                     [--crop 0|1] [--edits zone.json] -o <out.bin>
 //   (--edits applies a JSON of object roles and build settings saved by the
 //   editor; --like and the other options then override its settings.
 //   --prune 1 keeps only what the zone's spawn point and placed objects stand
@@ -52,7 +53,7 @@ int usage() {
         "  navmesh_cli inspect <file.bin>\n"
         "  navmesh_cli build --client <root> --cdclient <sqlite> --zone <id> [--like shipped.bin]\n"
         "                    [--threads N] [--cell S] [--tile N] [--radius R] [--height H] [--climb C] [--slope deg]\n"
-        "                    [--prune 0|1] [--edits zone.json] [--objects 1] -o <out.bin>\n"
+        "                    [--prune 0|1] [--crop 0|1] [--edits zone.json] [--objects 1] -o <out.bin>\n"
         "  navmesh_cli compare <reference.bin> <new.bin> [--cell 0.5] [--image diff.ppm]\n";
     return 2;
 }
@@ -110,6 +111,7 @@ int cmd_build(int argc, char** argv) {
     if (opt.count("--climb")) cfg.agent_max_climb = std::stof(opt["--climb"]);
     if (opt.count("--slope")) cfg.agent_max_slope = std::stof(opt["--slope"]);
     cfg.prune = opt.count("--prune") && opt["--prune"] != "0";
+    if (opt.count("--crop")) cfg.crop = opt["--crop"] != "0";
     if (opt.count("--threads")) cfg.threads = std::stoi(opt["--threads"]);
 
     CdClientDb db;

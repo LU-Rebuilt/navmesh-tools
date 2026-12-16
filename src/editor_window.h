@@ -127,6 +127,7 @@ private:
     navmesh::BuildConfig grid_;
     QLabel* gridLabel_ = nullptr;
     QCheckBox* pruneCheck_ = nullptr;
+    QCheckBox* cropCheck_ = nullptr;
     QSpinBox* threadsSpin_ = nullptr;
 
     // Path test

@@ -4,7 +4,8 @@
 //
 //   {
 //     "zone": 1100,
-//     "config": { "cell_size": 0.2, ..., "origin": [x, y, z], "limit": [x, y, z] },
+//     "config": { "cell_size": 0.2, ..., "origin": [x, y, z], "limit": [x, y, z],
+//                 "tiles": [[x, z], ...] },
 //     "objects": { "terrain": "ignore", "70154": "carve", ... }
 //   }
 //

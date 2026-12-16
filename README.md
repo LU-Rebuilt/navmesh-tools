@@ -26,12 +26,13 @@ navmesh_cli inspect <file.bin>
 navmesh_cli build --client <client root> --cdclient <CDServer.sqlite> --zone <id>
                   [--like shipped.bin] [--threads N] [--cell S] [--tile N]
                   [--radius R] [--height H] [--climb C] [--slope deg] [--prune 0|1]
-                  [--edits zone.json] -o <out.bin>
+                  [--crop 0|1] [--edits zone.json] -o <out.bin>
 navmesh_cli compare <reference.bin> <new.bin> [--cell 0.5] [--image diff.ppm]
 ```
 
-`--like` takes the cell size, tile size, grid origin and agent height,
-radius and climb from a shipped `.bin`, so the new mesh uses the same tile grid.
+`--like` takes the cell size, tile size, grid origin and extent, agent height,
+radius and climb, and the set of tiles from a shipped `.bin`, so the new mesh
+uses the same tile grid and covers the same area.
 `compare` prints both meshes' tile, polygon and area totals and how much of
 their walkable footprint (on a 0.5 m XZ grid) they share; `--image` writes a
 top-down picture of it (grey both, red reference only, blue new only).
@@ -67,6 +68,11 @@ same mesh.
     floors.
 - Each carver is carved as the convex hull of each connected piece of its
   shape, from its bottom (less the climb height) to its top.
+- **Cropping** to the play area: with `--like`, only the shipped mesh's tiles
+  are built, which carries its hand cropping. Without a shipped mesh, each
+  island of the mesh that runs out to the edge of the terrain with nothing
+  placed on it (the land beyond the zone's boundary walls) is dropped; islands
+  inside the play area stay (`--crop 0` turns this off).
 - Unused terrain (heightmap cells lying flat at the map's lowest height, more
   than 500 m under the lowest placed geometry) is dropped.
 - Asset paths are matched without regard to case, folders included.
@@ -81,51 +87,49 @@ one of them with `--like` gives:
 
 | Zone | Tiles (shipped / built) | Polys | Walkable m² | Footprint IoU | Build s |
 |---|---|---|---|---|---|
-| 1000 | 6280 / 6320 | 9515 / 9657 | 65478 / 67701 | 0.972 | 7 |
-| 1001 | 6346 / 6136 | 8613 / 8284 | 61237 / 58974 | 0.955 | 6 |
-| 1100 | 9134 / 14515 | 19502 / 26580 | 759810 / 1395072 | 0.469 | 14 |
-| 1101 | 2125 / 2973 | 7652 / 10418 | 389373 / 575162 | 0.555 | 5 |
-| 1102 | 343 / 182 | 1119 / 716 | 50115 / 19572 | 0.303 | 1 |
-| 1150 | 343 / 182 | 1119 / 716 | 50115 / 19572 | 0.303 | 1 |
-| 1151 | 206 / 254 | 671 / 877 | 28740 / 38401 | 0.636 | 1 |
-| 1152 | 1780 / 2196 | 4965 / 5848 | 378205 / 499997 | 0.652 | 4 |
-| 1200 | 8829 / 17792 | 23137 / 49452 | 766428 / 3342502 | 0.405 | 31 |
-| 1201 | 3831 / 7115 | 7080 / 12432 | 74591 / 185889 | 0.400 | 5 |
-| 1203 | 14773 / 14665 | 18380 / 17983 | 922973 / 930840 | 0.950 | 14 |
-| 1204 | 10132 / 19289 | 12432 / 24833 | 189519 / 410590 | 0.355 | 8 |
-| 1250 | 1254 / 1263 | 1815 / 1932 | 66878 / 69178 | 0.712 | 1 |
-| 1251 | 714 / 1631 | 1136 / 2117 | 31957 / 99012 | 0.276 | 1 |
-| 1260 | 13430 / 13431 | 16462 / 26452 | 1224051 / 1870251 | 0.960 | 16 |
-| 1300 | 15960 / 21175 | 33531 / 37870 | 951028 / 1284215 | 0.555 | 17 |
-| 1350 | 1289 / 663 | 2186 / 1343 | 63561 / 28148 | 0.310 | 0 |
-| 1400 | 8169 / 38298 | 17045 / 57826 | 241169 / 1673779 | 0.144 | 47 |
-| 1402 | 807 / 1133 | 1445 / 1954 | 57683 / 85473 | 0.654 | 3 |
-| 1403 | 1444 / 1444 | 4540 / 3941 | 1111337 / 1107074 | 0.994 | 7 |
+| 1000 | 6280 / 6271 | 9515 / 9607 | 65478 / 67372 | 0.978 | 5 |
+| 1001 | 6346 / 6128 | 8613 / 8276 | 61237 / 58942 | 0.955 | 5 |
+| 1100 | 9134 / 9011 | 19502 / 20567 | 759810 / 900380 | 0.762 | 11 |
+| 1101 | 2125 / 2101 | 7652 / 8528 | 389373 / 425765 | 0.771 | 4 |
+| 1102 | 343 / 181 | 1119 / 715 | 50115 / 19557 | 0.303 | 1 |
+| 1150 | 343 / 181 | 1119 / 715 | 50115 / 19557 | 0.303 | 1 |
+| 1151 | 206 / 204 | 671 / 748 | 28740 / 30318 | 0.797 | 1 |
+| 1152 | 1780 / 1771 | 4965 / 5350 | 378205 / 412188 | 0.812 | 3 |
+| 1200 | 8829 / 8829 | 23137 / 30907 | 766428 / 1708610 | 0.817 | 18 |
+| 1201 | 3831 / 3701 | 7080 / 8870 | 74591 / 110226 | 0.763 | 4 |
+| 1203 | 14773 / 14396 | 18380 / 17714 | 922973 / 915915 | 0.967 | 12 |
+| 1204 | 10132 / 8900 | 12432 / 13591 | 189519 / 199499 | 0.726 | 5 |
+| 1250 | 1254 / 1193 | 1815 / 1833 | 66878 / 65150 | 0.750 | 1 |
+| 1251 | 714 / 646 | 1136 / 1076 | 31957 / 39107 | 0.702 | 1 |
+| 1260 | 13430 / 13430 | 16462 / 26451 | 1224051 / 1870159 | 0.960 | 15 |
+| 1300 | 15960 / 15561 | 33531 / 31511 | 951028 / 948501 | 0.752 | 15 |
+| 1350 | 1289 / 623 | 2186 / 1281 | 63561 / 27045 | 0.315 | 0 |
+| 1400 | 8169 / 8097 | 17045 / 24411 | 241169 / 489278 | 0.674 | 27 |
+| 1402 | 807 / 807 | 1445 / 1556 | 57683 / 60815 | 0.953 | 2 |
+| 1403 | 1444 / 1444 | 4540 / 3941 | 1111337 / 1107074 | 0.994 | 8 |
 | 1450 | 1326 / 395 | 2248 / 1098 | 82298 / 16405 | 0.191 | 1 |
-| 1600 | 1075 / 897 | 2201 / 1614 | 67854 / 51161 | 0.815 | 1 |
-| 1601 | 2107 / 1963 | 4567 / 4086 | 81723 / 77188 | 0.416 | 2 |
-| 1602 | 2601 / 2448 | 3535 / 4247 | 157052 / 141131 | 0.841 | 7 |
-| 1603 | 3901 / 3918 | 5564 / 7290 | 227457 / 267667 | 0.848 | 6 |
-| 1604 | 4700 / 4958 | 12553 / 12972 | 266905 / 283457 | 0.731 | 6 |
-| 1700 | 1228 / 1170 | 2107 / 1961 | 64817 / 61349 | 0.947 | 1 |
-| 1800 | 11235 / 28727 | 27710 / 51509 | 1038931 / 2985110 | 0.306 | 31 |
-| 1900 | 10032 / 12529 | 24107 / 13006 | 811131 / 774338 | 0.502 | 14 |
-| 2000 | 484 / 411 | 26536 / 29960 | 6694872 / 5551957 | 0.780 | 35 |
+| 1600 | 1075 / 897 | 2201 / 1614 | 67854 / 51161 | 0.815 | 2 |
+| 1601 | 2107 / 1653 | 4567 / 3465 | 81723 / 66935 | 0.458 | 2 |
+| 1602 | 2601 / 2448 | 3535 / 4247 | 157052 / 141131 | 0.841 | 8 |
+| 1603 | 3901 / 3893 | 5564 / 7235 | 227457 / 266185 | 0.852 | 7 |
+| 1604 | 4700 / 4234 | 12553 / 11203 | 266905 / 266412 | 0.781 | 6 |
+| 1700 | 1228 / 1167 | 2107 / 1958 | 64817 / 61342 | 0.947 | 2 |
+| 1800 | 11235 / 11162 | 27710 / 27948 | 1038931 / 1225711 | 0.794 | 19 |
+| 1900 | 10032 / 8337 | 24107 / 8656 | 811131 / 519919 | 0.708 | 9 |
+| 2000 | 484 / 411 | 26536 / 29960 | 6694872 / 5551957 | 0.780 | 36 |
 | 2001 | 1849 / 1800 | 2775 / 2705 | 164138 / 166990 | 0.927 | 1 |
 
 IoU is the share of 0.5 m cells walkable in either mesh that are walkable in
 both. The shipped meshes were baked by hand with differing settings and inputs,
 so they are a reference, not ground truth:
 
-- 1000, 1001, 1203, 1260, 1403, 1700, 2001 match closely (IoU ≥ 0.94).
-- Some shipped meshes include the flat "unused terrain" plane far under the
-  zone (1102/1150, 1450) and others leave it out (1000, 1001); this tool
-  always drops it.
-- Some leave out terrain entirely: Forbidden Valley (1400) goes from 0.14 to
-  0.69 with `edits/1400.json`, which ignores its terrain.
-- The large open zones (1100, 1200, 1800) were cut down to the play area by
-  hand; ours also cover terrain beyond the zone's boundary walls.
-- 1102 is the same map file as 1150; 1152 is a 2011 property.
+- 1000, 1001, 1203, 1260, 1402, 1403, 1700 and 2001 match closely (IoU ≥ 0.92);
+  most other zones are 0.7–0.85.
+- The shipped property meshes (1102/1150, 1350, 1450) include the flat unused
+  terrain floor far under the zone; this tool always drops it.
+- Forbidden Valley (1400) was baked without its terrain; `edits/1400.json`
+  ignores it (IoU 0.67 → 0.78).
+- 1102 is the same map file as 1150.
 
 ## Visual editor
 
@@ -133,7 +137,8 @@ so they are a reference, not ground truth:
 
 - **Parameters**: agent, voxel, region, edge and detail settings; the tile grid
   (Build > *Match Shipped .bin* takes a shipped mesh's settings, origin and
-  extent, and shows it as the reference); reachability pruning; threads.
+  extent and tiles, and shows it as the reference); cropping at the zone's
+  boundary; reachability pruning; threads.
   Builds run in the background.
 - **Object roles**: every object is coloured by what the build does with it
   (grey/brown geometry, red carver, orange both, faint ignored). Change a role

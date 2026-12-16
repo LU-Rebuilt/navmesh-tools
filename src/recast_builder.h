@@ -5,6 +5,8 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <utility>
+#include <vector>
 
 struct dtNavMesh;
 struct rcConfig;
@@ -39,6 +41,10 @@ struct BuildConfig {
     bool has_limit = false;
     float limit[3] = {0, 0, 0};
 
+    // Only build these tiles (x, z on the grid), when not empty: config_like
+    // takes the shipped mesh's tiles, which carry its hand cropping.
+    std::vector<std::pair<int, int>> tile_mask;
+
     // Worker threads for tile builds (0 = hardware concurrency).
     int threads = 0;
 
@@ -47,11 +53,18 @@ struct BuildConfig {
     // tops of walls and other surfaces nothing can get to.
     bool prune = false;
     float seed_extent[3] = {2.0f, 4.0f, 2.0f};
+
+    // Crop the zone at its boundary walls: drop each island of the mesh that
+    // runs out to the edge of the terrain and has nothing placed on it (no
+    // seed: spawn point or object), i.e. the land outside the walls. Islands
+    // inside the play area stay, placed objects or not.
+    bool crop = true;
 };
 
 // Parameters to reproduce a shipped DarkflameServer .bin: its cell size (from
-// the tiles' quantization factor), tile size, grid origin and extent, and the
-// agent height/radius/climb most of its tiles were baked with.
+// the tiles' quantization factor), tile size, grid origin and extent, the
+// agent height/radius/climb most of its tiles were baked with, and its tile
+// set as the tile mask (which carries its cropping, so crop is turned off).
 BuildConfig config_like(const std::filesystem::path& shipped_bin, const BuildConfig& base = {});
 
 // Build a tiled Detour navmesh from zone geometry.

@@ -442,6 +442,11 @@ QWidget* EditorWindow::createParamPanel() {
     gridRow->addWidget(matchBtn);
     gridRow->addWidget(clearBtn);
     gridForm->addRow(gridRow);
+    cropCheck_ = new QCheckBox("Crop at the zone's boundary (drop land outside the walls)");
+    cropCheck_->setChecked(true);
+    cropCheck_->setToolTip("Drops islands that run out to the terrain edge with nothing placed on them. "
+                           "Not used while matching a shipped mesh: its tiles carry its cropping.");
+    gridForm->addRow(cropCheck_);
     pruneCheck_ = new QCheckBox("Keep only what the spawn point and objects reach");
     gridForm->addRow(pruneCheck_);
     threadsSpin_ = new QSpinBox;
@@ -480,7 +485,9 @@ navmesh::BuildConfig EditorWindow::currentConfig() const {
     cfg.has_limit = grid_.has_limit;
     std::copy(grid_.origin, grid_.origin + 3, cfg.origin);
     std::copy(grid_.limit, grid_.limit + 3, cfg.limit);
+    cfg.tile_mask = grid_.tile_mask;
     cfg.prune = pruneCheck_->isChecked();
+    cfg.crop = cropCheck_->isChecked() && grid_.tile_mask.empty();
     cfg.threads = threadsSpin_->value();
     return cfg;
 }
@@ -502,12 +509,13 @@ void EditorWindow::applyConfig(const navmesh::BuildConfig& cfg) {
     maxVertsPerPolySpin_->setValue(cfg.max_verts_per_poly);
     grid_ = cfg;
     pruneCheck_->setChecked(cfg.prune);
+    if (cfg.tile_mask.empty()) cropCheck_->setChecked(cfg.crop);
     updateGridLabel();
 }
 
 void EditorWindow::updateGridLabel() {
     if (!gridLabel_) return;
-    if (!grid_.has_origin && !grid_.has_limit) {
+    if (!grid_.has_origin && !grid_.has_limit && grid_.tile_mask.empty()) {
         gridLabel_->setText("free (covers all geometry)");
         return;
     }
@@ -518,6 +526,8 @@ void EditorWindow::updateGridLabel() {
     if (grid_.has_limit)
         t += QString("%1to (%2, %3)").arg(t.isEmpty() ? "" : "\n").arg(grid_.limit[0], 0, 'f', 2)
                  .arg(grid_.limit[2], 0, 'f', 2);
+    if (!grid_.tile_mask.empty())
+        t += QString("\n%1 tiles from the shipped mesh").arg(grid_.tile_mask.size());
     gridLabel_->setText(t);
 }
 
@@ -981,6 +991,7 @@ bool EditorWindow::matchShipped(const std::string& bin) {
 
 void EditorWindow::onClearGrid() {
     grid_.has_origin = grid_.has_limit = false;
+    grid_.tile_mask.clear();
     updateGridLabel();
 }
 

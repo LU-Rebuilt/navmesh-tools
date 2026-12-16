@@ -16,6 +16,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 namespace navmesh {
@@ -403,11 +404,14 @@ dtNavMesh* build_navmesh(const ZoneGeometry& geo, const BuildConfig& cfg) {
     std::mutex mu;
     std::atomic<int> next{0};
     std::atomic<int> clipped{0};
+    std::unordered_set<int64_t> mask;
+    for (const auto& [x, z] : cfg.tile_mask) mask.insert(static_cast<int64_t>(z) << 32 | x);
     int nthreads = cfg.threads > 0 ? cfg.threads : static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
     std::vector<std::thread> pool;
     for (int t = 0; t < nthreads; ++t) {
         pool.emplace_back([&] {
             for (int i = next++; i < gw * gh; i = next++) {
+                if (!mask.empty() && !mask.count(static_cast<int64_t>(i / gw) << 32 | (i % gw))) continue;
                 TileData td = build_tile(verts, tris, grid, carves, cfg, i % gw, i / gw, orig, bmax);
                 if (td.clipped) ++clipped;
                 if (td.data) {
@@ -422,8 +426,28 @@ dtNavMesh* build_navmesh(const ZoneGeometry& geo, const BuildConfig& cfg) {
         return a.tz != b.tz ? a.tz < b.tz : a.tx < b.tx;
     });
 
-    if (cfg.prune && !geo.seeds.empty()) {
-        // Which polygons the seeds reach, on a mesh that borrows the tile data.
+    const bool do_prune = cfg.prune && !geo.seeds.empty();
+    // The terrain's extent within the grid: where "the outside" of a zone is.
+    bool crop = false;
+    float edge_min[2] = {0, 0}, edge_max[2] = {0, 0};
+    if (cfg.crop && !geo.objects.empty() && geo.objects[0].source == "terrain" && geo.objects[0].geometry &&
+        !geo.objects[0].triangles.empty()) {
+        const auto& t = geo.objects[0];
+        edge_min[0] = edge_min[1] = 1e30f;
+        edge_max[0] = edge_max[1] = -1e30f;
+        // The whole heightmap, unused parts included.
+        for (const auto& v : t.vertices) {
+            edge_min[0] = std::min(edge_min[0], v.x); edge_max[0] = std::max(edge_max[0], v.x);
+            edge_min[1] = std::min(edge_min[1], v.z); edge_max[1] = std::max(edge_max[1], v.z);
+        }
+        edge_min[0] = std::max(edge_min[0], orig[0]);
+        edge_min[1] = std::max(edge_min[1], orig[2]);
+        edge_max[0] = std::min(edge_max[0], orig[0] + gw * tcs);
+        edge_max[1] = std::min(edge_max[1], orig[2] + gh * tcs);
+        crop = edge_min[0] < edge_max[0] && edge_min[1] < edge_max[1];
+    }
+    if (do_prune || crop) {
+        // Which polygons to keep, worked out on a mesh that borrows the tile data.
         dtNavMesh* tmp = make_navmesh(built, orig, tcs, false);
         const dtNavMesh* ctmp = tmp;
         dtNavMeshQuery* q = dtAllocNavMeshQuery();
@@ -432,24 +456,18 @@ dtNavMesh* build_navmesh(const ZoneGeometry& geo, const BuildConfig& cfg) {
         std::vector<std::vector<uint8_t>> reach(tmp->getMaxTiles());
         for (int i = 0; i < tmp->getMaxTiles(); ++i) {
             const dtMeshTile* t = ctmp->getTile(i);
-            if (t && t->header) reach[i].assign(t->header->polyCount, 0);
+            if (t && t->header) reach[i].assign(t->header->polyCount, do_prune ? 0 : 1);
         }
-        std::vector<dtPolyRef> stack;
-        int seeded = 0;
-        for (const auto& sp : geo.seeds) {
-            const float p[3] = {sp.x, sp.y, sp.z};
-            dtPolyRef ref = 0;
-            float nearest[3];
-            if (dtStatusFailed(q->findNearestPoly(p, cfg.seed_extent, &filter, &ref, nearest)) || !ref) continue;
-            unsigned salt, it, ip;
-            tmp->decodePolyId(ref, salt, it, ip);
-            if (reach[it][ip]) continue;
-            reach[it][ip] = 1;
-            ++seeded;
-            stack.push_back(ref);
+        unsigned salt, it, ip;
+        // Every polygon linked to `start` (by Detour links), as refs.
+        auto flood = [&](dtPolyRef start, std::vector<std::vector<uint8_t>>& mark, uint8_t from, uint8_t to) {
+            std::vector<dtPolyRef> out, stack{start};
+            tmp->decodePolyId(start, salt, it, ip);
+            mark[it][ip] = to;
             while (!stack.empty()) {
                 const dtPolyRef r = stack.back();
                 stack.pop_back();
+                out.push_back(r);
                 const dtMeshTile* tile = nullptr;
                 const dtPoly* poly = nullptr;
                 tmp->getTileAndPolyByRefUnsafe(r, &tile, &poly);
@@ -457,10 +475,67 @@ dtNavMesh* build_navmesh(const ZoneGeometry& geo, const BuildConfig& cfg) {
                     const dtPolyRef nref = tile->links[l].ref;
                     if (!nref) continue;
                     tmp->decodePolyId(nref, salt, it, ip);
-                    if (!reach[it][ip]) {
-                        reach[it][ip] = 1;
+                    if (mark[it][ip] == from) {
+                        mark[it][ip] = to;
                         stack.push_back(nref);
                     }
+                }
+            }
+            return out;
+        };
+        auto nearest = [&](const NavVertex& sp) {
+            const float p[3] = {sp.x, sp.y, sp.z};
+            dtPolyRef ref = 0;
+            float np[3];
+            if (dtStatusFailed(q->findNearestPoly(p, cfg.seed_extent, &filter, &ref, np))) ref = 0;
+            return ref;
+        };
+        int seeded = 0;
+        if (do_prune)
+            for (const auto& sp : geo.seeds) {
+                const dtPolyRef ref = nearest(sp);
+                if (!ref) continue;
+                tmp->decodePolyId(ref, salt, it, ip);
+                if (reach[it][ip]) continue;
+                ++seeded;
+                flood(ref, reach, 0, 1);
+            }
+        int cropped = 0;
+        if (crop) {
+            // Drop the islands that run out to the edge of the terrain with
+            // nothing placed on them: the land beyond a zone's boundary walls.
+            const float margin = cfg.agent_radius + 4 * cfg.cell_size + 1.0f;
+            // Polygons under the zone's spawn point and its placed objects: an
+            // island holding one is part of the play area.
+            std::unordered_set<dtPolyRef> seeded_polys;
+            for (const auto& sp : geo.seeds)
+                if (const dtPolyRef r = nearest(sp)) seeded_polys.insert(r);
+            std::vector<std::vector<uint8_t>> seen(reach.size());
+            for (size_t i = 0; i < reach.size(); ++i) seen[i].assign(reach[i].size(), 0);
+            for (int ti = 0; ti < tmp->getMaxTiles(); ++ti) {
+                const dtMeshTile* t = ctmp->getTile(ti);
+                if (!t || !t->header) continue;
+                for (int p = 0; p < t->header->polyCount; ++p) {
+                    if (seen[ti][p] || !reach[ti][p]) continue;
+                    const auto island = flood(ctmp->getPolyRefBase(t) | dtPolyRef(p), seen, 0, 1);
+                    bool edge = false, has_seed = false;
+                    for (const dtPolyRef r : island) {
+                        if (seeded_polys.count(r)) has_seed = true;
+                        const dtMeshTile* tile = nullptr;
+                        const dtPoly* poly = nullptr;
+                        tmp->getTileAndPolyByRefUnsafe(r, &tile, &poly);
+                        for (int v = 0; v < poly->vertCount && !edge; ++v) {
+                            const float* pv = &tile->verts[poly->verts[v] * 3];
+                            edge = pv[0] <= edge_min[0] + margin || pv[0] >= edge_max[0] - margin ||
+                                   pv[2] <= edge_min[1] + margin || pv[2] >= edge_max[1] - margin;
+                        }
+                    }
+                    if (!edge || has_seed) continue;
+                    for (const dtPolyRef r : island) {
+                        tmp->decodePolyId(r, salt, it, ip);
+                        reach[it][ip] = 0;
+                    }
+                    cropped += static_cast<int>(island.size());
                 }
             }
         }
@@ -493,8 +568,9 @@ dtNavMesh* build_navmesh(const ZoneGeometry& geo, const BuildConfig& cfg) {
             });
         }
         for (auto& th : pool) th.join();
-        std::cerr << "Pruned to what " << seeded << " of " << geo.seeds.size() << " seeds reach: " << kept.size()
-                  << " of " << built.size() << " tiles (" << partial.size() << " rebuilt)\n";
+        if (do_prune) std::cerr << "Pruned to what " << seeded << " of " << geo.seeds.size() << " seeds reach\n";
+        if (crop) std::cerr << "Cropped " << cropped << " polygons beyond the zone's edge\n";
+        std::cerr << "Kept " << kept.size() << " of " << built.size() << " tiles (" << partial.size() << " rebuilt)\n";
         built = std::move(kept);
         std::sort(built.begin(), built.end(), [](const TileData& a, const TileData& b) {
             return a.tz != b.tz ? a.tz < b.tz : a.tx < b.tx;
@@ -515,6 +591,9 @@ BuildConfig config_like(const std::filesystem::path& shipped_bin, const BuildCon
     BuildConfig cfg = base;
     cfg.has_limit = true;
     cfg.limit[0] = cfg.limit[2] = -1e30f;
+    // The shipped tiles already carry the zone's cropping.
+    cfg.crop = false;
+    cfg.tile_mask.clear();
     std::map<std::tuple<float, float, float>, int> agents;
     float quant = 0;
     for (const auto& t : mset.tiles) {
@@ -522,6 +601,7 @@ BuildConfig config_like(const std::filesystem::path& shipped_bin, const BuildCon
         dtMeshHeader h;
         std::memcpy(&h, t.data.data(), sizeof(h));
         agents[{h.walkableHeight, h.walkableRadius, h.walkableClimb}] += 1;
+        cfg.tile_mask.emplace_back(h.x, h.y);
         cfg.limit[0] = std::max(cfg.limit[0], h.bmax[0]);
         cfg.limit[2] = std::max(cfg.limit[2], h.bmax[2]);
         quant = h.bvQuantFactor;
