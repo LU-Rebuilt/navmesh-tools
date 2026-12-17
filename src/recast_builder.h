@@ -75,6 +75,23 @@ BuildConfig config_like(const std::filesystem::path& shipped_bin, const BuildCon
 // Returns a fully built navmesh. Caller owns it (free with dtFreeNavMesh).
 dtNavMesh* build_navmesh(const ZoneGeometry& geo, const BuildConfig& cfg);
 
+// Build the zone as a Detour TileCache: per tile, the walkable area (the same
+// rasterizing, carving and erosion as build_navmesh) split into height layers,
+// each a compressed dtTileCacheLayer, so a server can add and remove
+// obstacles at run time. The tile grid and tile mask follow cfg as in
+// build_navmesh; cropping and pruning are not applied (with a tile mask, as
+// --like gives, there is none to apply). Writes the file (see tilecache_io.h).
+struct TileCacheInfo {
+    int tiles = 0;              // tile columns with at least one layer
+    int layers = 0;             // layers written
+    int max_layers_per_tile = 0;
+    int max_polys_per_layer = 0; // once built into the navmesh
+    size_t bytes = 0;           // compressed layer bytes
+    int max_obstacles = 0;
+};
+TileCacheInfo build_tilecache(const ZoneGeometry& geo, const BuildConfig& cfg, int max_obstacles,
+                              const std::filesystem::path& out_path);
+
 // Get navmesh statistics
 struct NavmeshStats {
     int total_tiles = 0;

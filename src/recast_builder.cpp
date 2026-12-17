@@ -1,10 +1,13 @@
 #include "recast_builder.h"
 #include "mset_writer.h"
+#include "tilecache_io.h"
 
 #include <Recast.h>
 #include <DetourNavMesh.h>
 #include <DetourNavMeshBuilder.h>
 #include <DetourNavMeshQuery.h>
+#include <DetourTileCache.h>
+#include <DetourTileCacheBuilder.h>
 
 #include <algorithm>
 #include <atomic>
@@ -178,18 +181,25 @@ void prune_poly_mesh(rcPolyMesh& pm, rcPolyMeshDetail& dm, const std::vector<uin
     dm.nmeshes = n;
 }
 
-// Build one tile's Detour data, or nothing if the tile has no walkable area.
-TileData build_tile(const std::vector<NavVertex>& verts, const std::vector<NavTriangle>& tris,
-                    const TriGrid& grid, const std::vector<CarveVolume>& carves,
-                    const BuildConfig& cfg, int tx, int tz, const float* orig, const float* bmax,
-                    const std::vector<uint8_t>* keep = nullptr) {
-    TileData out{tx, tz};
+// A tile's walkable area: its compact heightfield, carved and eroded by the
+// agent radius (null when the tile has nothing walkable), and the Recast
+// config it was built with.
+struct PreparedTile {
+    rcConfig rc;
+    rcCompactHeightfield* chf = nullptr;
+    bool clipped = false;
+};
+
+PreparedTile prepare_tile(const std::vector<NavVertex>& verts, const std::vector<NavTriangle>& tris,
+                          const TriGrid& grid, const std::vector<CarveVolume>& carves,
+                          const BuildConfig& cfg, int tx, int tz, const float* orig) {
+    PreparedTile out;
+    rcConfig& rc = out.rc;
     const float cs = cfg.cell_size;
     const float ch = cfg.cell_height;
     const int ts = cfg.tile_size;
     const float tcs = ts * cs;
 
-    rcConfig rc;
     std::memset(&rc, 0, sizeof(rc));
     rc.cs = cs;
     rc.ch = ch;
@@ -253,7 +263,6 @@ TileData build_tile(const std::vector<NavVertex>& verts, const std::vector<NavTr
         rc.bmin[1] = orig[1] + std::floor((rc.bmax[1] - max_span - orig[1]) / ch) * ch;
         out.clipped = true;
     }
-    (void)bmax;
     const int ntris = static_cast<int>(ids.size());
 
     rcContext ctx(false);
@@ -262,6 +271,7 @@ TileData build_tile(const std::vector<NavVertex>& verts, const std::vector<NavTr
         rcFreeHeightField(hf);
         return out;
     }
+    // (Marked walkable with RC_WALKABLE_AREA; the build gives every polygon flag 1.)
     const float* v = reinterpret_cast<const float*>(verts.data());
     const int nv = static_cast<int>(verts.size());
     std::vector<unsigned char> areas(ntris, 0);
@@ -284,9 +294,31 @@ TileData build_tile(const std::vector<NavVertex>& verts, const std::vector<NavTr
             rcMarkConvexPolyArea(&ctx, cv.verts.data(), static_cast<int>(cv.verts.size() / 3),
                                  cv.hmin, cv.hmax, RC_NULL_AREA, *chf);
         }
-        ok = rcErodeWalkableArea(&ctx, rc.walkableRadius, *chf) && rcBuildDistanceField(&ctx, *chf) &&
-             rcBuildRegions(&ctx, *chf, rc.borderSize, rc.minRegionArea, rc.mergeRegionArea);
+        ok = rcErodeWalkableArea(&ctx, rc.walkableRadius, *chf);
     }
+    if (!ok) {
+        rcFreeCompactHeightfield(chf);
+        chf = nullptr;
+    }
+    out.chf = chf;
+    return out;
+}
+
+// Build one tile's Detour data, or nothing if the tile has no walkable area.
+TileData build_tile(const std::vector<NavVertex>& verts, const std::vector<NavTriangle>& tris,
+                    const TriGrid& grid, const std::vector<CarveVolume>& carves,
+                    const BuildConfig& cfg, int tx, int tz, const float* orig, const float* bmax,
+                    const std::vector<uint8_t>* keep = nullptr) {
+    TileData out{tx, tz};
+    (void)bmax;
+    PreparedTile pt = prepare_tile(verts, tris, grid, carves, cfg, tx, tz, orig);
+    out.clipped = pt.clipped;
+    rcCompactHeightfield* chf = pt.chf;
+    const rcConfig& rc = pt.rc;
+    const float cs = rc.cs, ch = rc.ch;
+    rcContext ctx(false);
+    bool ok = chf && rcBuildDistanceField(&ctx, *chf) &&
+              rcBuildRegions(&ctx, *chf, rc.borderSize, rc.minRegionArea, rc.mergeRegionArea);
     rcContourSet* cset = ok ? rcAllocContourSet() : nullptr;
     ok = cset && rcBuildContours(&ctx, *chf, rc.maxSimplificationError, rc.maxEdgeLen, *cset);
     rcPolyMesh* pmesh = ok ? rcAllocPolyMesh() : nullptr;
@@ -583,6 +615,177 @@ dtNavMesh* build_navmesh(const ZoneGeometry& geo, const BuildConfig& cfg) {
         std::cerr << "  " << clipped << " tiles spanned more height than Recast can hold; only their top "
                   << (RC_SPAN_MAX_HEIGHT - 64) * cfg.cell_height << " m was used\n";
     return navmesh;
+}
+
+TileCacheInfo build_tilecache(const ZoneGeometry& geo, const BuildConfig& cfg, int max_obstacles,
+                              const std::filesystem::path& out_path) {
+    std::vector<NavVertex> verts;
+    std::vector<NavTriangle> tris;
+    float bmin[3], bmax[3];
+    geo.merge(verts, tris, bmin, bmax);
+    if (verts.empty() || tris.empty()) throw std::runtime_error("No geometry to build navmesh from");
+    if (cfg.tile_size > 255) throw std::runtime_error("TileCache layers hold at most 255 cells a side");
+
+    const float tcs = cfg.tile_size * cfg.cell_size;
+    float orig[3] = {bmin[0], bmin[1], bmin[2]};
+    if (cfg.has_origin) {
+        orig[0] = cfg.origin[0];
+        orig[2] = cfg.origin[2];
+        orig[1] = std::min(bmin[1], cfg.origin[1]);
+    }
+    float far_x = bmax[0], far_z = bmax[2];
+    if (cfg.has_limit) {
+        far_x = std::min(far_x, cfg.limit[0]);
+        far_z = std::min(far_z, cfg.limit[2]);
+    }
+    const int gw = std::max(1, static_cast<int>(std::ceil((far_x - orig[0]) / tcs - 1e-3f)));
+    const int gh = std::max(1, static_cast<int>(std::ceil((far_z - orig[2]) / tcs - 1e-3f)));
+    const TriGrid grid = bucket(verts, tris, orig, tcs, gw, gh);
+    const auto carves = carve_volumes(geo, cfg.agent_max_climb);
+    if (cfg.prune || (cfg.crop && cfg.tile_mask.empty()))
+        std::cerr << "Note: TileCache output is not cropped or pruned; use --like for the shipped tile set\n";
+
+    struct Layer { int tx, tz, layer; unsigned char* data; int size; };
+    std::vector<Layer> layers;
+    std::mutex mu;
+    std::atomic<int> next{0};
+    std::unordered_set<int64_t> mask;
+    for (const auto& [x, z] : cfg.tile_mask) mask.insert(static_cast<int64_t>(z) << 32 | x);
+    const int nthreads =
+        cfg.threads > 0 ? cfg.threads : static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+    std::vector<std::thread> pool;
+    for (int t = 0; t < nthreads; ++t) {
+        pool.emplace_back([&] {
+            FastLzCompressor comp;
+            rcContext ctx(false);
+            for (int i = next++; i < gw * gh; i = next++) {
+                const int tx = i % gw, tz = i / gw;
+                if (!mask.empty() && !mask.count(static_cast<int64_t>(tz) << 32 | tx)) continue;
+                PreparedTile pt = prepare_tile(verts, tris, grid, carves, cfg, tx, tz, orig);
+                if (!pt.chf) continue;
+                rcHeightfieldLayerSet* lset = rcAllocHeightfieldLayerSet();
+                if (lset && rcBuildHeightfieldLayers(&ctx, *pt.chf, pt.rc.borderSize, pt.rc.walkableHeight, *lset)) {
+                    for (int l = 0; l < lset->nlayers; ++l) {
+                        const rcHeightfieldLayer& hl = lset->layers[l];
+                        dtTileCacheLayerHeader header;
+                        std::memset(&header, 0, sizeof(header));
+                        header.magic = DT_TILECACHE_MAGIC;
+                        header.version = DT_TILECACHE_VERSION;
+                        header.tx = tx;
+                        header.ty = tz;
+                        header.tlayer = l;
+                        rcVcopy(header.bmin, hl.bmin);
+                        rcVcopy(header.bmax, hl.bmax);
+                        header.width = static_cast<unsigned char>(hl.width);
+                        header.height = static_cast<unsigned char>(hl.height);
+                        header.minx = static_cast<unsigned char>(hl.minx);
+                        header.maxx = static_cast<unsigned char>(hl.maxx);
+                        header.miny = static_cast<unsigned char>(hl.miny);
+                        header.maxy = static_cast<unsigned char>(hl.maxy);
+                        header.hmin = static_cast<unsigned short>(hl.hmin);
+                        header.hmax = static_cast<unsigned short>(hl.hmax);
+                        unsigned char* data = nullptr;
+                        int size = 0;
+                        if (dtStatusFailed(dtBuildTileCacheLayer(&comp, &header, hl.heights, hl.areas, hl.cons,
+                                                                 &data, &size)))
+                            continue;
+                        std::lock_guard<std::mutex> lock(mu);
+                        layers.push_back({tx, tz, l, data, size});
+                    }
+                }
+                rcFreeHeightfieldLayerSet(lset);
+                rcFreeCompactHeightfield(pt.chf);
+            }
+        });
+    }
+    for (auto& th : pool) th.join();
+    std::sort(layers.begin(), layers.end(), [](const Layer& a, const Layer& b) {
+        return std::tie(a.tz, a.tx, a.layer) < std::tie(b.tz, b.tx, b.layer);
+    });
+
+    TileCacheInfo info;
+    info.layers = static_cast<int>(layers.size());
+    info.max_obstacles = max_obstacles;
+    std::map<std::pair<int, int>, int> per_tile;
+    for (const auto& l : layers) {
+        info.bytes += l.size;
+        info.max_layers_per_tile = std::max(info.max_layers_per_tile, ++per_tile[{l.tx, l.tz}]);
+    }
+    info.tiles = static_cast<int>(per_tile.size());
+
+    // Tile refs: enough tile bits for every layer, the rest of 22 bits for
+    // polygons (32-bit refs, as DarkflameServer's Detour uses; checked below
+    // against the polygons each layer builds).
+    const int tile_bits = ilog2_ceil(static_cast<unsigned>(std::max(1, info.layers)));
+    dtNavMeshParams np;
+    std::memset(&np, 0, sizeof(np));
+    rcVcopy(np.orig, orig);
+    np.tileWidth = tcs;
+    np.tileHeight = tcs;
+    np.maxTiles = 1 << tile_bits;
+    np.maxPolys = 1 << (22 - tile_bits);
+    if (tile_bits > 21) {
+        for (auto& l : layers) dtFree(l.data);
+        throw std::runtime_error("too many layers for 32-bit refs: " + std::to_string(info.layers));
+    }
+
+    dtTileCacheParams tp;
+    std::memset(&tp, 0, sizeof(tp));
+    rcVcopy(tp.orig, orig);
+    tp.cs = cfg.cell_size;
+    tp.ch = cfg.cell_height;
+    tp.width = cfg.tile_size;
+    tp.height = cfg.tile_size;
+    tp.walkableHeight = cfg.agent_height;
+    tp.walkableRadius = cfg.agent_radius;
+    tp.walkableClimb = cfg.agent_max_climb;
+    tp.maxSimplificationError = cfg.edge_max_error;
+    tp.maxTiles = np.maxTiles;
+    tp.maxObstacles = max_obstacles;
+
+    dtTileCacheAlloc alloc;
+    FastLzCompressor comp;
+    FlagsMeshProcess proc;
+    dtTileCache* cache = dtAllocTileCache();
+    if (!cache || dtStatusFailed(cache->init(&tp, &alloc, &comp, &proc))) {
+        dtFreeTileCache(cache);
+        for (auto& l : layers) dtFree(l.data);
+        throw std::runtime_error("tile cache init failed");
+    }
+    for (auto& l : layers)
+        if (dtStatusFailed(cache->addTile(l.data, l.size, DT_COMPRESSEDTILE_FREE_DATA, nullptr))) dtFree(l.data);
+    try {
+        // Build every layer as the server will, to check it fits the refs.
+        dtNavMesh* check = dtAllocNavMesh();
+        if (!check || dtStatusFailed(check->init(&np))) {
+            dtFreeNavMesh(check);
+            throw std::runtime_error("navmesh init failed");
+        }
+        for (int i = 0; i < cache->getTileCount(); ++i) {
+            const dtCompressedTile* t = cache->getTile(i);
+            if (t && t->header) cache->buildNavMeshTile(cache->getTileRef(t), check);
+        }
+        const dtNavMesh* ccheck = check;
+        for (int i = 0; i < check->getMaxTiles(); ++i) {
+            const dtMeshTile* t = ccheck->getTile(i);
+            if (t && t->header) info.max_polys_per_layer = std::max(info.max_polys_per_layer, t->header->polyCount);
+        }
+        dtFreeNavMesh(check);
+        if (info.max_polys_per_layer > np.maxPolys)
+            throw std::runtime_error("a layer has " + std::to_string(info.max_polys_per_layer) +
+                                     " polygons, more than 32-bit refs leave room for (" +
+                                     std::to_string(np.maxPolys) + " with " + std::to_string(info.layers) +
+                                     " layers)");
+        write_tilecache(cache, np, out_path);
+    } catch (...) {
+        dtFreeTileCache(cache);
+        throw;
+    }
+    dtFreeTileCache(cache);
+    std::cerr << "Built " << info.layers << " layers in " << info.tiles << " of " << gw * gh << " tiles (up to "
+              << info.max_layers_per_tile << " a tile, " << info.max_polys_per_layer << " polygons a layer of "
+              << np.maxPolys << "), " << info.bytes << " bytes compressed\n";
+    return info;
 }
 
 BuildConfig config_like(const std::filesystem::path& shipped_bin, const BuildConfig& base) {

@@ -417,6 +417,13 @@ static std::filesystem::path find_asset_file(
     return {};
 }
 
+std::filesystem::path find_physics_file(const std::filesystem::path& client_root, const std::string& name) {
+    if (name.empty() || name == "NO_PHYSICS" || name == ".hkx") return {};
+    std::filesystem::path hkx_file = find_asset_file(client_root, "physics/" + name);
+    if (hkx_file.empty()) hkx_file = find_asset_file(client_root, name);
+    return hkx_file;
+}
+
 // ---------------------------------------------------------------------------
 // Zone loading — full pipeline
 // ---------------------------------------------------------------------------
@@ -568,11 +575,7 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
     // The HKX the client loads: the level's hkx_name, else the CDClient
     // physics_asset, under physics/.
     auto find_hkx = [&](const LotAsset& asset, const ObjectLdfSettings& ldf) {
-        const std::string& name = !ldf.hkx_name.empty() ? ldf.hkx_name : asset.physics_asset;
-        if (name.empty() || name == "NO_PHYSICS" || name == ".hkx") return fs::path();
-        fs::path hkx_file = find_asset_file(client_root, "physics/" + name);
-        if (hkx_file.empty()) hkx_file = find_asset_file(client_root, name);
-        return hkx_file;
+        return find_physics_file(client_root, !ldf.hkx_name.empty() ? ldf.hkx_name : asset.physics_asset);
     };
 
     for (const auto& inst : instances) {

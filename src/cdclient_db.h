@@ -77,6 +77,10 @@ public:
     // Returns a map from LOT → LotAsset (only LOTs with at least one asset).
     std::unordered_map<uint32_t, LotAsset> resolve_lots(const std::vector<uint32_t>& lots) const;
 
+    // Every LOT with a SimplePhysics, PhantomPhysics or RigidBodyPhantom
+    // component (the first of those, in that order), with its physics asset.
+    std::vector<LotAsset> physics_lots() const;
+
     // FeatureGating: each feature and the version it came in.
     std::unordered_map<std::string, FeatureVersion> feature_versions() const;
 

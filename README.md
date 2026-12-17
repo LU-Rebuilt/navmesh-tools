@@ -26,8 +26,11 @@ navmesh_cli inspect <file.bin>
 navmesh_cli build --client <client root> --cdclient <CDServer.sqlite> --zone <id>
                   [--like shipped.bin] [--threads N] [--cell S] [--tile N]
                   [--radius R] [--height H] [--climb C] [--slope deg] [--prune 0|1]
-                  [--crop 0|1] [--edits zone.json] -o <out.bin>
+                  [--crop 0|1] [--edits zone.json] [--tilecache 1] [--max-obstacles N] -o <out>
 navmesh_cli compare <reference.bin> <new.bin> [--cell 0.5] [--image diff.ppm]
+navmesh_cli tilecache-check <file.tcbin> [-o plain.bin] [--box cx cy cz hx hy hz yaw]
+                  [--cylinder x y z r h]
+navmesh_cli footprints --client <client root> --cdclient <CDServer.sqlite> -o <footprints.sqlite>
 ```
 
 `--like` takes the cell size, tile size, grid origin and extent, agent height,
@@ -39,6 +42,51 @@ top-down picture of it (grey both, red reference only, blue new only).
 `inspect` also lists the mesh's connected islands. `--prune 1` keeps only the
 parts of the mesh reachable from the zone's spawn point and placed objects (the
 shipped meshes are not pruned).
+
+### TileCache output
+
+`build --tilecache 1` writes the zone as a Detour TileCache set instead of the
+plain `.bin`, so a server can add and remove obstacles (smashables, moving
+platforms, spawned blockers) with `dtTileCache` at run time. The plain `.bin`
+stays the default. Each tile's walkable area (the same rasterizing, carving and
+erosion as the plain build) is split into height layers, one compressed
+`dtTileCacheLayer` each. Built tile by tile, a set gives the same walkable
+area as the plain build with the same settings (footprint IoU 1.000 on
+1100, 1200 and 1400). It has no detail meshes, though, so its heights are
+less exact. Cropping and pruning are not applied; use `--like` for the
+shipped tile set.
+
+- File: the Recast demo's `Sample_TempObstacles` save layout (recastnavigation
+  v1.6.0): `TileCacheSetHeader` (magic `'TSET'`, version 1, layer count,
+  `dtNavMeshParams`, `dtTileCacheParams`), then per layer a
+  `TileCacheTileHeader` (`dtCompressedTileRef`, size) and its bytes. See
+  `src/tilecache_io.h`.
+- Compressor: FastLZ (`RecastDemo/Contrib/fastlz`, MIT), as in the demo.
+- Mesh process: every polygon of a non-null area gets flag 1, as in the plain
+  `.bin`.
+- The params are in the file's header: cell size and height, tile size in
+  cells, agent height, radius and climb, max simplification error, max tiles
+  and max obstacles (`--max-obstacles`, default 4096). Navmesh refs are
+  32-bit; the tile bits fit the layer count and the build checks that every
+  layer's polygons fit the rest.
+- Obstacles are not eroded: the layers were eroded by the agent radius when
+  baked, so an obstacle should be grown by `walkableRadius` to keep agents
+  that far from it.
+
+`tilecache-check` loads a set as a server would and builds every tile. It
+prints the totals, and `-o` writes them as a plain `.bin` for `compare`.
+With `--box` or `--cylinder` it also adds an obstacle and reports the walkable
+area before, with it, and after it is removed.
+
+### Obstacle footprints
+
+`footprints` fits each physics asset's collision with up to three boxes
+turned about the vertical axis, or one upright cylinder when the outline is
+round. It writes them to SQLite with each LOT's asset, physics component and
+collision group, so a server can make obstacles without reading HKX. Shapes are
+in the HKX file's own space, in the terms `dtTileCache::addBoxObstacle` (center,
+half extents, yaw) and `addObstacle` (bottom center, radius, height) take. The
+schema is in `src/footprints.h`.
 
 ## What goes into the mesh
 
@@ -215,6 +263,7 @@ Format parsers built from:
 
 Third-party libraries:
 - **[Recast/Detour](https://github.com/recastnavigation/recastnavigation)** v1.6.0 — Navigation mesh generation (zlib license)
+- **[FastLZ](https://github.com/ariya/FastLZ)** (from Recast's demo) — TileCache layer compression (MIT license)
 
 ## License
 

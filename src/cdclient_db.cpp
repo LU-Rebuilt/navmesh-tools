@@ -254,6 +254,29 @@ std::unordered_map<uint32_t, LotAsset> CdClientDb::resolve_lots(
     return results;
 }
 
+std::vector<LotAsset> CdClientDb::physics_lots() const {
+    std::vector<LotAsset> out;
+    if (!db_) return out;
+    auto stmt = prepare(db_.get(),
+        "SELECT cr.id, pc.physics_asset, cr.component_type, pc.\"static\", pc.collisionGroup, pc.pcShapeType "
+        "FROM PhysicsComponent pc INNER JOIN ComponentsRegistry cr ON cr.component_id = pc.id "
+        "WHERE cr.component_type IN (3, 40, 20) "
+        "ORDER BY cr.id, CASE cr.component_type WHEN 3 THEN 0 WHEN 40 THEN 1 ELSE 2 END");
+    while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+        const auto lot = static_cast<uint32_t>(sqlite3_column_int(stmt.get(), 0));
+        if (!out.empty() && out.back().lot == lot) continue;
+        LotAsset a;
+        a.lot = lot;
+        a.physics_asset = col_text(stmt.get(), 1);
+        a.physics_component_type = sqlite3_column_int(stmt.get(), 2);
+        a.is_static = sqlite3_column_double(stmt.get(), 3) >= 1.0;
+        a.collision_group = sqlite3_column_int(stmt.get(), 4);
+        a.pc_shape_type = sqlite3_column_int(stmt.get(), 5);
+        out.push_back(std::move(a));
+    }
+    return out;
+}
+
 std::unordered_map<std::string, FeatureVersion> CdClientDb::feature_versions() const {
     std::unordered_map<std::string, FeatureVersion> out;
     if (!db_) return out;

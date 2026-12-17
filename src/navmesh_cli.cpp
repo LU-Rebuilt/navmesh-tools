@@ -11,8 +11,18 @@
 //   --prune 1 keeps only what the zone's spawn point and placed objects stand
 //   on or can walk to; the shipped meshes are not pruned)
 //   navmesh_cli compare <reference.bin> <new.bin> [--cell 0.5] [--image diff.ppm]
+//   (build --tilecache 1 writes a Detour TileCache set instead of the plain
+//   .bin, see tilecache_io.h; --max-obstacles sets its obstacle limit)
+//   navmesh_cli tilecache-check <file.tcbin> [-o plain.bin]
+//                     [--box cx cy cz hx hy hz yaw] [--cylinder x y z r h]
+//   (loads the set as a server would, builds every tile, optionally adds an
+//   obstacle and reports the walkable area before and after)
+//   navmesh_cli footprints --client <root> --cdclient <sqlite> -o <footprints.sqlite>
+//   (obstacle footprints of every physics asset; schema in footprints.h)
 
 #include "cdclient_db.h"
+#include "footprints.h"
+#include "tilecache_io.h"
 #include "mset_writer.h"
 #include "navmesh_stats.h"
 #include "recast_builder.h"
@@ -54,7 +64,11 @@ int usage() {
         "  navmesh_cli build --client <root> --cdclient <sqlite> --zone <id> [--like shipped.bin]\n"
         "                    [--threads N] [--cell S] [--tile N] [--radius R] [--height H] [--climb C] [--slope deg]\n"
         "                    [--prune 0|1] [--crop 0|1] [--edits zone.json] [--objects 1] -o <out.bin>\n"
-        "  navmesh_cli compare <reference.bin> <new.bin> [--cell 0.5] [--image diff.ppm]\n";
+        "                    [--tilecache 1] [--max-obstacles N]\n"
+        "  navmesh_cli compare <reference.bin> <new.bin> [--cell 0.5] [--image diff.ppm]\n"
+        "  navmesh_cli tilecache-check <file.tcbin> [-o plain.bin] [--box cx cy cz hx hy hz yaw]\n"
+        "                    [--cylinder x y z r h]\n"
+        "  navmesh_cli footprints --client <root> --cdclient <sqlite> -o <footprints.sqlite>\n";
     return 2;
 }
 
@@ -137,10 +151,72 @@ int cmd_build(int argc, char** argv) {
     }
     std::cerr << "config: cell " << cfg.cell_size << " tile " << cfg.tile_size << " agent h " << cfg.agent_height
               << " r " << cfg.agent_radius << " climb " << cfg.agent_max_climb << "\n";
+    if (opt.count("--tilecache") && opt["--tilecache"] != "0") {
+        const int max_obstacles = opt.count("--max-obstacles") ? std::stoi(opt["--max-obstacles"]) : 4096;
+        const TileCacheInfo info = build_tilecache(geo, cfg, max_obstacles, opt["-o"]);
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        std::cout << opt["-o"] << " (" << secs << " s)\n"
+                  << "  tilecache: " << info.layers << " layers in " << info.tiles << " tiles, up to "
+                  << info.max_layers_per_tile << " a tile, " << info.bytes << " bytes, max obstacles "
+                  << info.max_obstacles << "\n";
+        return 0;
+    }
     MeshPtr mesh(build_navmesh(geo, cfg));
     write_mset(mesh.get(), opt["-o"]);
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     std::cout << opt["-o"] << " (" << secs << " s)\n" << describe(summarize(mesh.get()));
+    return 0;
+}
+
+int cmd_tilecache_check(int argc, char** argv) {
+    if (argc < 1) return usage();
+    LoadedTileCache tc;
+    load_tilecache(argv[0], tc);
+    const auto& cp = tc.header.cacheParams;
+    std::printf("%s\n  %d layers; cell %.4f x %.4f, tile %d x %d cells, agent h %.3f r %.3f climb %.3f, "
+                "max error %.2f, max tiles %d, max obstacles %d\n",
+                argv[0], tc.header.numTiles, cp.cs, cp.ch, cp.width, cp.height, cp.walkableHeight,
+                cp.walkableRadius, cp.walkableClimb, cp.maxSimplificationError, cp.maxTiles, cp.maxObstacles);
+    std::cout << describe(summarize(tc.mesh));
+    std::string out;
+    for (int i = 1; i < argc; ++i) {
+        const bool box = !std::strcmp(argv[i], "--box"), cyl = !std::strcmp(argv[i], "--cylinder");
+        if (!std::strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
+        else if ((box && i + 7 < argc) || (cyl && i + 5 < argc)) {
+            float v[7];
+            const int n = box ? 7 : 5;
+            for (int k = 0; k < n; ++k) v[k] = std::strtof(argv[i + 1 + k], nullptr);
+            i += n;
+            const double before = summarize(tc.mesh).area;
+            dtObstacleRef ref = 0;
+            const dtStatus st = box ? tc.cache->addBoxObstacle(v, v + 3, v[6], &ref)
+                                    : tc.cache->addObstacle(v, v[3], v[4], &ref);
+            if (dtStatusFailed(st)) throw std::runtime_error("obstacle not added");
+            bool up = false;
+            for (int k = 0; k < 1000 && !up; ++k) tc.cache->update(0, tc.mesh, &up);
+            const double with = summarize(tc.mesh).area;
+            tc.cache->removeObstacle(ref);
+            up = false;
+            for (int k = 0; k < 1000 && !up; ++k) tc.cache->update(0, tc.mesh, &up);
+            const double after = summarize(tc.mesh).area;
+            std::printf("  %s obstacle: walkable %.1f m2 -> %.1f m2 with it (-%.1f), %.1f m2 once removed\n",
+                        box ? "box" : "cylinder", before, with, before - with, after);
+        }
+    }
+    if (!out.empty()) write_mset(tc.mesh, out);
+    return 0;
+}
+
+int cmd_footprints(int argc, char** argv) {
+    std::map<std::string, std::string> opt;
+    for (int i = 0; i + 1 < argc; i += 2) opt[argv[i]] = argv[i + 1];
+    if (!opt.count("--client") || !opt.count("--cdclient") || !opt.count("-o")) return usage();
+    CdClientDb db;
+    db.open(opt["--client"], opt["--cdclient"]);
+    const FootprintStats st = write_footprints(db, opt["-o"]);
+    std::printf("%s: %d LOTs, %d assets (%d boxes, %d cylinders); %d assets missing, %d without collision, "
+                "%d not covered by their boxes\n",
+                opt["-o"].c_str(), st.lots, st.assets, st.boxes, st.cylinders, st.missing, st.empty, st.uncovered);
     return 0;
 }
 
@@ -153,6 +229,8 @@ int main(int argc, char** argv) {
         if (cmd == "inspect") return cmd_inspect(argc - 2, argv + 2);
         if (cmd == "compare") return cmd_compare(argc - 2, argv + 2);
         if (cmd == "build") return cmd_build(argc - 2, argv + 2);
+        if (cmd == "tilecache-check") return cmd_tilecache_check(argc - 2, argv + 2);
+        if (cmd == "footprints") return cmd_footprints(argc - 2, argv + 2);
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";
         return 1;

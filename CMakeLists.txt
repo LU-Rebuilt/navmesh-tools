@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "" FORCE)
-project(navmesh-tools VERSION 0.1.0 LANGUAGES CXX DESCRIPTION "LEGO Universe navmesh generator and editor")
+project(navmesh-tools VERSION 0.1.0 LANGUAGES C CXX DESCRIPTION "LEGO Universe navmesh generator and editor")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -41,10 +41,15 @@ add_library(navmesh_core STATIC
    
     src/navmesh_stats.cpp src/navmesh_stats.h
     src/zone_edits.cpp src/zone_edits.h
+    src/tilecache_io.cpp src/tilecache_io.h
+    src/footprints.cpp src/footprints.h
+    # FastLZ (MIT), the TileCache layer compressor the Recast demo uses.
+    ${recastnavigation_SOURCE_DIR}/RecastDemo/Contrib/fastlz/fastlz.c
 )
-target_include_directories(navmesh_core PUBLIC src)
+target_include_directories(navmesh_core PUBLIC src ${recastnavigation_SOURCE_DIR}/RecastDemo/Contrib/fastlz)
 target_link_libraries(navmesh_core PUBLIC
     lu_assets nlohmann_json::nlohmann_json SQLite::SQLite3 RecastNavigation::Recast RecastNavigation::Detour
+    RecastNavigation::DetourTileCache
 )
 
 find_package(Threads REQUIRED)

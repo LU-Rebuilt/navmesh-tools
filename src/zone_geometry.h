@@ -93,6 +93,11 @@ struct Placement {
 // Load HKX collision shapes from a single .hkx file, placed in the world.
 ObjectGeo load_hkx_collision(const std::filesystem::path& hkx_path, const Placement& at = {});
 
+// The HKX file for a physics asset name (PhysicsComponent.physics_asset or a
+// level's hkx_name): under res/physics/, else under res/, case ignored. Empty
+// if missing, NO_PHYSICS or blank.
+std::filesystem::path find_physics_file(const std::filesystem::path& client_root, const std::string& name);
+
 // Load NIF mesh geometry from a single .nif file, placed in the world.
 ObjectGeo load_nif_mesh(const std::filesystem::path& nif_path, const Placement& at = {});
 
