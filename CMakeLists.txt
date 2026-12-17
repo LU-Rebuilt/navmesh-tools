@@ -23,9 +23,13 @@ if(NOT TARGET SQLite::SQLite3)
     find_package(SQLite3 REQUIRED)
 endif()
 
+# The patch bounds the region-neighbour list in dtBuildTileCacheRegions, which
+# v1.6.0 lets run past its 16 entries (heap corruption) on busy layers.
 FetchContent_Declare(recastnavigation
     GIT_REPOSITORY https://github.com/recastnavigation/recastnavigation.git
     GIT_TAG v1.6.0
+    PATCH_COMMAND git apply --reverse --check ${CMAKE_CURRENT_SOURCE_DIR}/patches/recast-tilecache-region-neighbours.patch
+                  || git apply ${CMAKE_CURRENT_SOURCE_DIR}/patches/recast-tilecache-region-neighbours.patch
 )
 set(RECASTNAVIGATION_DEMO OFF CACHE BOOL "" FORCE)
 set(RECASTNAVIGATION_TESTS OFF CACHE BOOL "" FORCE)

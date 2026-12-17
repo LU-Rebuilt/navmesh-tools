@@ -761,9 +761,21 @@ TileCacheInfo build_tilecache(const ZoneGeometry& geo, const BuildConfig& cfg, i
             dtFreeNavMesh(check);
             throw std::runtime_error("navmesh init failed");
         }
+        // A layer whose regions have more than DT_LAYER_MAX_NEIS (16) neighbours
+        // makes Recast v1.6.0's dtBuildTileCacheRegions write past its
+        // neighbour array (heap corruption, in the server too). The patched copy
+        // built here fails such a layer instead (patches/recast-tilecache-
+        // region-neighbours.patch); a set with one is refused, as a server with
+        // the stock library would corrupt its heap building it.
+        int failed = 0;
         for (int i = 0; i < cache->getTileCount(); ++i) {
             const dtCompressedTile* t = cache->getTile(i);
-            if (t && t->header) cache->buildNavMeshTile(cache->getTileRef(t), check);
+            if (t && t->header && dtStatusFailed(cache->buildNavMeshTile(cache->getTileRef(t), check))) ++failed;
+        }
+        if (failed) {
+            dtFreeNavMesh(check);
+            throw std::runtime_error(std::to_string(failed) + " TileCache layers fail to build (too many regions or "
+                                     "region neighbours in a layer); use a smaller tile size");
         }
         const dtNavMesh* ccheck = check;
         for (int i = 0; i < check->getMaxTiles(); ++i) {
