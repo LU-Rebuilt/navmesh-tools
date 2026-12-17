@@ -1,6 +1,7 @@
 #pragma once
 // recast_builder.h — Build a tiled Detour navmesh from zone geometry using Recast.
 
+#include "collision_filter.h"
 #include "zone_geometry.h"
 
 #include <cstdint>
@@ -59,7 +60,31 @@ struct BuildConfig {
     // seed: spawn point or object), i.e. the land outside the walls. Islands
     // inside the play area stay, placed objects or not.
     bool crop = true;
+
+    // Mark walker areas instead of removing every carve: a carve that stops
+    // only some walker classes (an enemy blocker that pets and players pass,
+    // a pet blocker) keeps its area, with the classes it stops in the
+    // polygons' area and flags (see kNavFlag*); one that stops all of them is
+    // removed as before. Each class then queries with its own filter
+    // (walker_filter_exclude). Off, the mesh stays usable with Detour's
+    // default filter: every carve that stops players or enemies is removed,
+    // and pet-only ones are not used.
+    bool walker_areas = false;
 };
+
+// Polygon flags of a mesh built with walker_areas: every polygon has
+// kNavFlagWalk; a polygon inside a partial carve also has a flag per class
+// it stops. Its area is kNavAreaWalkable less the same class bits
+// (WalkerBits), so 62 = players stopped, 61 = enemies, 59 = pets, and so on.
+constexpr uint16_t kNavFlagWalk = 0x01;
+constexpr uint16_t kNavFlagNoPlayer = 0x02;
+constexpr uint16_t kNavFlagNoEnemy = 0x04;
+constexpr uint16_t kNavFlagNoPet = 0x08;
+constexpr uint8_t kNavAreaWalkable = 63;  // RC_WALKABLE_AREA
+
+// The dtQueryFilter exclude flags for a walker class (WalkerBits, one bit):
+// set them with setExcludeFlags on the class's filter.
+inline uint16_t walker_filter_exclude(uint8_t walker_bit) { return static_cast<uint16_t>(walker_bit) << 1; }
 
 // Parameters to reproduce a shipped DarkflameServer .bin: its cell size (from
 // the tiles' quantization factor), tile size, grid origin and extent, the

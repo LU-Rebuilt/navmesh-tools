@@ -50,6 +50,14 @@ bool filter_touches_group(uint32_t filter, uint32_t group) {
     return groups_collide(filter & 0x07ffffffu, group);
 }
 
+uint8_t walker_mask(uint32_t filter) {
+    uint8_t m = 0;
+    if (filter_touches_group(filter, kPlayerGroup)) m |= kWalkerPlayer;
+    if (filter_touches_group(filter, kEnemyGroup)) m |= kWalkerEnemy;
+    if (filter_touches_group(filter, kPetGroup)) m |= kWalkerPet;
+    return m;
+}
+
 bool is_enemy_only_blocker(uint32_t filter) {
     return (filter & ~0x40000000u) != 0 && filter_touches_group(filter, kEnemyGroup) &&
            !filter_touches_group(filter, kPlayerGroup);

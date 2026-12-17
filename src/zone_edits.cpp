@@ -85,7 +85,7 @@ nlohmann::json config_json(const BuildConfig& c) {
         {"edge_max_error", c.edge_max_error}, {"region_min_size", c.region_min_size},
         {"region_merge_size", c.region_merge_size}, {"detail_sample_dist", c.detail_sample_dist},
         {"detail_sample_max_error", c.detail_sample_max_error}, {"max_verts_per_poly", c.max_verts_per_poly},
-        {"prune", c.prune}, {"crop", c.crop},
+        {"prune", c.prune}, {"crop", c.crop}, {"walker_areas", c.walker_areas},
     };
     if (c.has_origin) j["origin"] = {c.origin[0], c.origin[1], c.origin[2]};
     if (c.has_limit) j["limit"] = {c.limit[0], c.limit[1], c.limit[2]};
@@ -106,7 +106,7 @@ BuildConfig config_from(const nlohmann::json& j) {
     get("edge_max_error", c.edge_max_error); get("region_min_size", c.region_min_size);
     get("region_merge_size", c.region_merge_size); get("detail_sample_dist", c.detail_sample_dist);
     get("detail_sample_max_error", c.detail_sample_max_error); get("max_verts_per_poly", c.max_verts_per_poly);
-    get("prune", c.prune); get("crop", c.crop);
+    get("prune", c.prune); get("crop", c.crop); get("walker_areas", c.walker_areas);
     if (j.contains("origin")) {
         c.has_origin = true;
         for (int k = 0; k < 3; ++k) c.origin[k] = j["origin"][k].get<float>();

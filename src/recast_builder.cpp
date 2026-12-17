@@ -26,6 +26,8 @@ namespace {
 // A carved area: a convex polygon in XZ and a height range.
 struct CarveVolume {
     std::vector<float> verts;   // x, y, z per vertex (y unused)
+    uint8_t blocks = kWalkerAll;  // walker classes it stops; all = removed
+    std::vector<float> grown;   // partial carves: the hull grown by the agent radius
     float hmin = 0, hmax = 0;
     float bmin[2] = {0, 0}, bmax[2] = {0, 0};
 };
@@ -52,11 +54,20 @@ std::vector<std::pair<float, float>> hull_xz(std::vector<std::pair<float, float>
     return h;
 }
 
-// One carve volume per connected piece of each carving object.
-std::vector<CarveVolume> carve_volumes(const ZoneGeometry& geo, float climb) {
+// One carve volume per connected piece of each carving object. Without walker
+// areas a carve removes the area for everyone, and one that stops neither
+// players nor enemies (pet-only) is left out.
+std::vector<CarveVolume> carve_volumes(const ZoneGeometry& geo, const BuildConfig& cfg) {
+    const float climb = cfg.agent_max_climb;
     std::vector<CarveVolume> out;
     for (const auto& obj : geo.objects) {
         if (!obj.carve || obj.vertices.empty()) continue;
+        uint8_t blocks = obj.blocks & kWalkerAll;
+        if (!cfg.walker_areas) {
+            if (!(blocks & (kWalkerPlayer | kWalkerEnemy))) continue;
+            blocks = kWalkerAll;
+        }
+        if (blocks == 0) continue;
         std::vector<int> parent(obj.vertices.size());
         std::iota(parent.begin(), parent.end(), 0);
         auto find = [&](int x) { while (parent[x] != x) x = parent[x] = parent[parent[x]]; return x; };
@@ -88,10 +99,63 @@ std::vector<CarveVolume> carve_volumes(const ZoneGeometry& geo, float climb) {
                 cv.bmin[0] = std::min(cv.bmin[0], x); cv.bmax[0] = std::max(cv.bmax[0], x);
                 cv.bmin[1] = std::min(cv.bmin[1], z); cv.bmax[1] = std::max(cv.bmax[1], z);
             }
+            cv.blocks = blocks;
+            if (blocks != kWalkerAll) {
+                // Partial carves are not eroded around (their area stays
+                // walkable), so the radius is added to the shape itself.
+                const int n = static_cast<int>(cv.verts.size() / 3);
+                cv.grown.resize(static_cast<size_t>(n) * 2 * 3 * 3);
+                const int m = rcOffsetPoly(cv.verts.data(), n, cfg.agent_radius, cv.grown.data(), n * 2 * 3);
+                if (m >= 3) cv.grown.resize(static_cast<size_t>(m) * 3);
+                else cv.grown = cv.verts;
+                for (size_t i = 0; i < cv.grown.size(); i += 3) {
+                    cv.bmin[0] = std::min(cv.bmin[0], cv.grown[i]); cv.bmax[0] = std::max(cv.bmax[0], cv.grown[i]);
+                    cv.bmin[1] = std::min(cv.bmin[1], cv.grown[i + 2]); cv.bmax[1] = std::max(cv.bmax[1], cv.grown[i + 2]);
+                }
+            }
             out.push_back(std::move(cv));
         }
     }
     return out;
+}
+
+// Add a partial carve's classes to the area of the walkable spans inside its
+// grown hull and height range (rcMarkConvexPolyArea, but combining).
+void mark_walker_area(const CarveVolume& cv, rcCompactHeightfield& chf) {
+    const float* v = cv.grown.data();
+    const int nv = static_cast<int>(cv.grown.size() / 3);
+    int x0 = static_cast<int>((cv.bmin[0] - chf.bmin[0]) / chf.cs);
+    int x1 = static_cast<int>((cv.bmax[0] - chf.bmin[0]) / chf.cs);
+    int z0 = static_cast<int>((cv.bmin[1] - chf.bmin[2]) / chf.cs);
+    int z1 = static_cast<int>((cv.bmax[1] - chf.bmin[2]) / chf.cs);
+    x0 = std::max(x0, 0); x1 = std::min(x1, chf.width - 1);
+    z0 = std::max(z0, 0); z1 = std::min(z1, chf.height - 1);
+    const int y0 = static_cast<int>((cv.hmin - chf.bmin[1]) / chf.ch);
+    const int y1 = static_cast<int>((cv.hmax - chf.bmin[1]) / chf.ch);
+    for (int z = z0; z <= z1; ++z) {
+        for (int x = x0; x <= x1; ++x) {
+            const float px = chf.bmin[0] + (x + 0.5f) * chf.cs;
+            const float pz = chf.bmin[2] + (z + 0.5f) * chf.cs;
+            bool in = false;
+            for (int i = 0, j = nv - 1; i < nv; j = i++) {
+                const float* vi = &v[i * 3];
+                const float* vj = &v[j * 3];
+                if (((vi[2] > pz) != (vj[2] > pz)) &&
+                    (px < (vj[0] - vi[0]) * (pz - vi[2]) / (vj[2] - vi[2]) + vi[0]))
+                    in = !in;
+            }
+            if (!in) continue;
+            const rcCompactCell& c = chf.cells[x + z * chf.width];
+            for (int i = static_cast<int>(c.index), ni = static_cast<int>(c.index + c.count); i < ni; ++i) {
+                const unsigned char a = chf.areas[i];
+                if (a == RC_NULL_AREA || a < kNavAreaWalkable - kWalkerAll) continue;
+                const int y = chf.spans[i].y;
+                if (y < y0 || y > y1) continue;
+                const uint8_t stopped = static_cast<uint8_t>((kNavAreaWalkable - a) | cv.blocks);
+                chf.areas[i] = static_cast<unsigned char>(kNavAreaWalkable - stopped);
+            }
+        }
+    }
 }
 
 // Triangles bucketed by the tile cells their XZ bounds touch.
@@ -278,13 +342,21 @@ TileData build_tile(const std::vector<NavVertex>& verts, const std::vector<NavTr
 
     if (ok) {
         // Carve before eroding, so the erosion keeps agents off the carved edges.
+        auto outside = [&](const CarveVolume& cv) {
+            return cv.bmax[0] < rc.bmin[0] || cv.bmin[0] > rc.bmax[0] || cv.bmax[1] < rc.bmin[2] ||
+                   cv.bmin[1] > rc.bmax[2];
+        };
         for (const auto& cv : carves) {
-            if (cv.bmax[0] < rc.bmin[0] || cv.bmin[0] > rc.bmax[0] ||
-                cv.bmax[1] < rc.bmin[2] || cv.bmin[1] > rc.bmax[2]) continue;
+            if (cv.blocks != kWalkerAll || outside(cv)) continue;
             rcMarkConvexPolyArea(&ctx, cv.verts.data(), static_cast<int>(cv.verts.size() / 3),
                                  cv.hmin, cv.hmax, RC_NULL_AREA, *chf);
         }
-        ok = rcErodeWalkableArea(&ctx, rc.walkableRadius, *chf) && rcBuildDistanceField(&ctx, *chf) &&
+        ok = rcErodeWalkableArea(&ctx, rc.walkableRadius, *chf);
+        // Partial carves after the erosion: they add their classes to the
+        // area of each walkable span inside them (overlaps combine).
+        for (const auto& cv : carves)
+            if (ok && cv.blocks != kWalkerAll && !outside(cv)) mark_walker_area(cv, *chf);
+        ok = ok && rcBuildDistanceField(&ctx, *chf) &&
              rcBuildRegions(&ctx, *chf, rc.borderSize, rc.minRegionArea, rc.mergeRegionArea);
     }
     rcContourSet* cset = ok ? rcAllocContourSet() : nullptr;
@@ -298,7 +370,12 @@ TileData build_tile(const std::vector<NavVertex>& verts, const std::vector<NavTr
 
     if (ok && keep && static_cast<int>(keep->size()) == pmesh->npolys) prune_poly_mesh(*pmesh, *dmesh, *keep);
     if (ok && pmesh->npolys > 0) {
-        for (int i = 0; i < pmesh->npolys; ++i) pmesh->flags[i] = 1;
+        for (int i = 0; i < pmesh->npolys; ++i) {
+            const uint8_t area = pmesh->areas[i];
+            const uint8_t stopped = area <= kNavAreaWalkable && area >= kNavAreaWalkable - kWalkerAll
+                                        ? static_cast<uint8_t>(kNavAreaWalkable - area) : 0;
+            pmesh->flags[i] = static_cast<uint16_t>(kNavFlagWalk | walker_filter_exclude(stopped));
+        }
         dtNavMeshCreateParams params;
         std::memset(&params, 0, sizeof(params));
         params.verts = pmesh->verts;
@@ -395,7 +472,7 @@ dtNavMesh* build_navmesh(const ZoneGeometry& geo, const BuildConfig& cfg) {
     const int gw = std::max(1, static_cast<int>(std::ceil((far_x - orig[0]) / tcs - 1e-3f)));
     const int gh = std::max(1, static_cast<int>(std::ceil((far_z - orig[2]) / tcs - 1e-3f)));
     const TriGrid grid = bucket(verts, tris, orig, tcs, gw, gh);
-    const auto carves = carve_volumes(geo, cfg.agent_max_climb);
+    const auto carves = carve_volumes(geo, cfg);
 
     std::cerr << "Building navmesh: " << gw << "x" << gh << " tiles, " << tris.size() << " triangles, "
               << carves.size() << " carve volumes\n";

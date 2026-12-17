@@ -5,12 +5,16 @@
 //   navmesh_cli build --client <root> --cdclient <CDServer.sqlite> --zone <id>
 //                     [--like shipped.bin] [--threads N] [--cell S] [--tile N]
 //                     [--radius R] [--height H] [--climb C] [--slope deg] [--prune 0|1]
-//                     [--crop 0|1] [--edits zone.json] -o <out.bin>
+//                     [--crop 0|1] [--areas 0|1] [--edits zone.json] -o <out.bin>
 //   (--edits applies a JSON of object roles and build settings saved by the
 //   editor; --like and the other options then override its settings.
 //   --prune 1 keeps only what the zone's spawn point and placed objects stand
-//   on or can walk to; the shipped meshes are not pruned)
+//   on or can walk to; the shipped meshes are not pruned. --areas 1 marks
+//   walker areas: carves that stop only some of players, enemies and pets
+//   stay in the mesh, flagged for the classes they stop; see recast_builder.h)
 //   navmesh_cli compare <reference.bin> <new.bin> [--cell 0.5] [--image diff.ppm]
+//   navmesh_cli path <file.bin> sx sy sz ex ey ez [--as any|player|enemy|pet]
+//   (a path query, with the walker class's filter for a walker-areas mesh)
 
 #include "cdclient_db.h"
 #include "mset_writer.h"
@@ -20,9 +24,11 @@
 #include "zone_geometry.h"
 
 #include <DetourNavMesh.h>
+#include <DetourNavMeshQuery.h>
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -53,8 +59,9 @@ int usage() {
         "  navmesh_cli inspect <file.bin>\n"
         "  navmesh_cli build --client <root> --cdclient <sqlite> --zone <id> [--like shipped.bin]\n"
         "                    [--threads N] [--cell S] [--tile N] [--radius R] [--height H] [--climb C] [--slope deg]\n"
-        "                    [--prune 0|1] [--crop 0|1] [--edits zone.json] [--objects 1] -o <out.bin>\n"
-        "  navmesh_cli compare <reference.bin> <new.bin> [--cell 0.5] [--image diff.ppm]\n";
+        "                    [--prune 0|1] [--crop 0|1] [--areas 0|1] [--edits zone.json] [--objects 1] -o <out.bin>\n"
+        "  navmesh_cli compare <reference.bin> <new.bin> [--cell 0.5] [--image diff.ppm]\n"
+        "  navmesh_cli path <file.bin> <sx> <sy> <sz> <ex> <ey> <ez> [--as any|player|enemy|pet]\n";
     return 2;
 }
 
@@ -67,6 +74,23 @@ int cmd_inspect(int argc, char** argv) {
     for (size_t i = 0; i < isl.size() && i < 12; ++i)
         std::printf("    %6d polys %10.1f m2  (%.1f, %.1f, %.1f) - (%.1f, %.1f, %.1f)\n", isl[i].polys, isl[i].area,
                     isl[i].bmin[0], isl[i].bmin[1], isl[i].bmin[2], isl[i].bmax[0], isl[i].bmax[1], isl[i].bmax[2]);
+    // Polygon flags (walker areas: kNavFlagNo* mark the classes a polygon stops).
+    std::map<uint16_t, int> flags;
+    const dtNavMesh* cm = m.get();
+    for (int t = 0; t < cm->getMaxTiles(); ++t) {
+        const dtMeshTile* tile = cm->getTile(t);
+        if (!tile || !tile->header) continue;
+        for (int p = 0; p < tile->header->polyCount; ++p) flags[tile->polys[p].flags]++;
+    }
+    std::printf("  polygon flags:");
+    for (const auto& [f, n] : flags) {
+        std::printf(" 0x%02x x%d", f, n);
+        if (f & kNavFlagNoPlayer) std::printf(" (no player)");
+        if (f & kNavFlagNoEnemy) std::printf(" (no enemy)");
+        if (f & kNavFlagNoPet) std::printf(" (no pet)");
+        std::printf(";");
+    }
+    std::printf("\n");
     return 0;
 }
 
@@ -112,6 +136,7 @@ int cmd_build(int argc, char** argv) {
     if (opt.count("--slope")) cfg.agent_max_slope = std::stof(opt["--slope"]);
     cfg.prune = opt.count("--prune") && opt["--prune"] != "0";
     if (opt.count("--crop")) cfg.crop = opt["--crop"] != "0";
+    if (opt.count("--areas")) cfg.walker_areas = opt["--areas"] != "0";
     if (opt.count("--threads")) cfg.threads = std::stoi(opt["--threads"]);
 
     CdClientDb db;
@@ -144,6 +169,53 @@ int cmd_build(int argc, char** argv) {
     return 0;
 }
 
+int cmd_path(int argc, char** argv) {
+    if (argc < 7) return usage();
+    MeshPtr m = load(argv[0]);
+    float s[3], e[3];
+    for (int k = 0; k < 3; ++k) { s[k] = std::strtof(argv[1 + k], nullptr); e[k] = std::strtof(argv[4 + k], nullptr); }
+    std::string as = "any";
+    for (int i = 7; i + 1 < argc; ++i)
+        if (!std::strcmp(argv[i], "--as")) as = argv[++i];
+    dtQueryFilter filter;
+    if (as == "player") filter.setExcludeFlags(walker_filter_exclude(kWalkerPlayer));
+    else if (as == "enemy") filter.setExcludeFlags(walker_filter_exclude(kWalkerEnemy));
+    else if (as == "pet") filter.setExcludeFlags(walker_filter_exclude(kWalkerPet));
+    else if (as != "any") return usage();
+    dtNavMeshQuery* q = dtAllocNavMeshQuery();
+    std::unique_ptr<dtNavMeshQuery, void (*)(dtNavMeshQuery*)> qp(q, dtFreeNavMeshQuery);
+    if (!q || dtStatusFailed(q->init(m.get(), 65535))) throw std::runtime_error("query init failed");
+    const float ext[3] = {2.0f, 4.0f, 2.0f};
+    dtPolyRef sref = 0, eref = 0;
+    float sp[3], ep[3];
+    q->findNearestPoly(s, ext, &filter, &sref, sp);
+    q->findNearestPoly(e, ext, &filter, &eref, ep);
+    if (!sref || !eref) {
+        std::printf("%s is not on the navmesh for %s\n", !sref ? "start" : "end", as.c_str());
+        return 1;
+    }
+    std::vector<dtPolyRef> polys(65535);
+    int n = 0;
+    q->findPath(sref, eref, sp, ep, &filter, polys.data(), &n, static_cast<int>(polys.size()));
+    std::vector<float> straight(3 * 4096);
+    int ns = 0;
+    if (n > 0) {
+        float end[3] = {ep[0], ep[1], ep[2]};
+        if (polys[n - 1] != eref) q->closestPointOnPoly(polys[n - 1], ep, end, nullptr);
+        q->findStraightPath(sp, end, polys.data(), n, straight.data(), nullptr, nullptr, &ns, 4096);
+    }
+    double len = 0;
+    for (int i = 1; i < ns; ++i) {
+        const float* a = &straight[3 * (i - 1)];
+        const float* b = &straight[3 * i];
+        len += std::sqrt((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1]) + (b[2] - a[2]) * (b[2] - a[2]));
+    }
+    const bool reached = n > 0 && polys[n - 1] == eref;
+    std::printf("as %s: %d polys, %d corners, %.1f m, %s\n", as.c_str(), n, ns, len,
+                reached ? "reached" : "end not reachable (partial path)");
+    return reached ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -153,6 +225,7 @@ int main(int argc, char** argv) {
         if (cmd == "inspect") return cmd_inspect(argc - 2, argv + 2);
         if (cmd == "compare") return cmd_compare(argc - 2, argv + 2);
         if (cmd == "build") return cmd_build(argc - 2, argv + 2);
+        if (cmd == "path") return cmd_path(argc - 2, argv + 2);
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";
         return 1;

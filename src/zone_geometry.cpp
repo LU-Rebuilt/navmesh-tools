@@ -504,12 +504,18 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         // Carving, as DarkflameServer's movement blockers decide it
         // (dpMovementBlockers::BlockingFilter): any navmesh_carver, and any solid
         // (SimplePhysics) object whose collision group stops enemies but not players.
+        // A solid object that stops only pets is carved for pets alone (it has
+        // an effect only when the build marks walker areas).
         int32_t group = ldf.has_group_override ? ldf.collision_group : (asset ? asset->collision_group : 0);
         const bool solid = asset && asset->physics_component_type == 3;
+        const uint8_t touched = walker_mask(static_cast<uint32_t>(group));
         std::string carve_reason;
-        if (ldf.navmesh_carver) carve_reason = ldf.carver_only ? "carver_only" : "navmesh_carver";
+        uint8_t blocks = touched;
+        if (ldf.navmesh_carver) { carve_reason = ldf.carver_only ? "carver_only" : "navmesh_carver"; blocks = kWalkerAll; }
         else if (solid && is_enemy_only_blocker(static_cast<uint32_t>(group)))
             carve_reason = "enemy blocker (group " + std::to_string(group) + ")";
+        else if (solid && touched == kWalkerPet)
+            carve_reason = "pet blocker (group " + std::to_string(group) + ")";
         // Invisible solid collision (blocking volumes: misc_phys_* boxes, invisible
         // boxes, renderDisabled primitives) is a wall, not a floor: carving it
         // keeps walkers out without making its top or underside walkable.
@@ -517,7 +523,7 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         // material) and is walkable geometry instead.
         const bool invisible = ldf.render_disabled || (asset && is_invisible_render(asset->render_asset));
         const bool invisible_floor = invisible && ldf.has_surface_type;
-        if (carve_reason.empty() && solid && invisible && !invisible_floor && touches_walkers(static_cast<uint32_t>(group)) &&
+        if (carve_reason.empty() && solid && invisible && !invisible_floor && touched != 0 &&
             inst.node_ok && !ldf.no_physics && !ldf.ignore_collision && ldf.create_physics)
             carve_reason = "invisible blocker (group " + std::to_string(group) + ")";
         const bool carve = !carve_reason.empty();
@@ -563,6 +569,7 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         obj.geometry = geometry;
         obj.carve = carve;
         obj.carve_reason = carve_reason;
+        obj.blocks = carve ? blocks : kWalkerAll;
         if (carve) { geo.carvers++; obj.label += " [carve: " + carve_reason + "]"; }
         geo.objects.push_back(std::move(obj));
         geo.objects_with_geo++;

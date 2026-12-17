@@ -26,8 +26,9 @@ navmesh_cli inspect <file.bin>
 navmesh_cli build --client <client root> --cdclient <CDServer.sqlite> --zone <id>
                   [--like shipped.bin] [--threads N] [--cell S] [--tile N]
                   [--radius R] [--height H] [--climb C] [--slope deg] [--prune 0|1]
-                  [--crop 0|1] [--edits zone.json] -o <out.bin>
+                  [--crop 0|1] [--areas 0|1] [--edits zone.json] -o <out.bin>
 navmesh_cli compare <reference.bin> <new.bin> [--cell 0.5] [--image diff.ppm]
+navmesh_cli path <file.bin> <sx> <sy> <sz> <ex> <ey> <ez> [--as any|player|enemy|pet]
 ```
 
 `--like` takes the cell size, tile size, grid origin and extent, agent height,
@@ -38,7 +39,8 @@ their walkable footprint (on a 0.5 m XZ grid) they share; `--image` writes a
 top-down picture of it (grey both, red reference only, blue new only).
 `inspect` also lists the mesh's connected islands. `--prune 1` keeps only the
 parts of the mesh reachable from the zone's spawn point and placed objects (the
-shipped meshes are not pruned).
+shipped meshes are not pruned). `--areas 1` marks walker areas (below).
+`path` runs a Detour path query, as a walker class with `--as`.
 
 ## What goes into the mesh
 
@@ -69,8 +71,33 @@ same mesh.
     surface material, read by `LWOSimplePhysicsComponent::LoadConfigData`)
     is an invisible floor instead, such as the ice under zone 1601, and is
     walkable geometry.
+  - with walker areas, also solid objects that stop pets and nothing else.
 - Each carver is carved as the convex hull of each connected piece of its
   shape, from its bottom (less the climb height) to its top.
+- **Walker areas** (`--areas 1`, off by default): the collision table says
+  which of players (group 10), enemies (12) and pets (3, the collisionGroup
+  of every CDClient object with a PetComponent) each carve stops. A carve that
+  stops all three is removed as above. One that stops only some of them keeps
+  its area (grown by the agent radius), and the polygons there carry the
+  classes they stop:
+
+  | Polygon flag | Meaning |
+  |---|---|
+  | `0x01` | walkable (every polygon) |
+  | `0x02` | players stopped |
+  | `0x04` | enemies stopped |
+  | `0x08` | pets stopped |
+
+  The area id is 63 less the same bits (e.g. 59 for enemies and pets stopped
+  by an enemy blocking volume). Each class queries with
+  `dtQueryFilter::setExcludeFlags` of its flag (`walker_filter_exclude` in
+  `src/recast_builder.h`); in a `dtCrowd`, one filter per class with the
+  agent's `queryFilterType`. Detour's default filter passes every polygon, so
+  a server that does not set these filters must use a mesh built without
+  walker areas, where every carve that stops players or enemies is removed
+  and pet-only ones are left out.
+  Per the client table, enemies pass invisible walls in group 1 (which stop
+  only players), so with walker areas those walls stop only the player class.
 - **Cropping** to the play area: with `--like`, only the shipped mesh's tiles
   are built, which carries its hand cropping. Without a shipped mesh, each
   island of the mesh that runs out to the edge of the terrain with nothing
@@ -143,7 +170,7 @@ so they are a reference, not ground truth:
 - **Parameters**: agent, voxel, region, edge and detail settings; the tile grid
   (Build > *Match Shipped .bin* takes a shipped mesh's settings, origin and
   extent and tiles, and shows it as the reference); cropping at the zone's
-  boundary; reachability pruning; threads.
+  boundary; reachability pruning; walker areas; threads.
   Builds run in the background.
 - **Object roles**: every object is coloured by what the build does with it
   (grey/brown geometry, red carver, orange both, faint ignored). Change a role
@@ -158,6 +185,9 @@ so they are a reference, not ground truth:
 - **Path test**: Shift+click sets the start and Ctrl+click the end, on the mesh
   or the geometry; the editor runs Detour's `findPath`/`findStraightPath` and
   draws the path (yellow), logging its length or that the end is unreachable.
+  *Path test as* picks the walker class whose filter it uses. With walker
+  areas, polygons that stop a class are drawn yellow (players), red
+  (enemies) or blue (pets), mixed where they stop several.
 
 Command line: `navmesh_editor [--cdclient <sqlite>] <client root> [zone]
 [--edits zone.json] [--like shipped.bin] [--build] [--screenshot out.png]`.
