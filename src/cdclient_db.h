@@ -23,7 +23,8 @@ namespace navmesh {
 
 struct ZoneInfo {
     uint32_t zone_id = 0;
-    std::string zone_name;
+    std::string zone_name;         // ZoneTable.zoneName: the .luz path under res/maps
+    std::string display_name;      // ZoneTable.DisplayDescription, e.g. "Avant Gardens"
     uint32_t zone_control_lot = 0; // ZoneTable.zoneControlTemplate
 };
 

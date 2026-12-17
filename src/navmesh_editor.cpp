@@ -11,12 +11,14 @@
 // Options: --cdclient <sqlite> (CDClient/CDServer database, when it is not in
 // res/), --edits <zone.json>, --like <shipped.bin> (settings, grid and
 // reference), --build (generate at once), --screenshot <png> (build, save the
-// viewport, quit).
+// viewport, quit), --window-screenshot <png> (the whole window).
 
 #include "editor_window.h"
 
 #include <QApplication>
 #include <QSurfaceFormat>
+#include <QTimer>
+#include <QDockWidget>
 
 #include <QStringList>
 #include <cstdio>
@@ -25,14 +27,16 @@
 static const char* kUsage =
     "usage: navmesh_editor [client_root [zone_id]] [--mset file.bin]\n"
     "       [--cdclient db.sqlite] [--edits zone.json] [--like shipped.bin]\n"
-    "       [--build] [--screenshot out.png]\n";
+    "       [--build] [--screenshot out.png] [--window-screenshot out.png]\n"
+    "  --screenshot saves the 3D view after the build and quits; --window-screenshot\n"
+    "  saves the whole window (after the build with --build, else once loaded).\n";
 
 int main(int argc, char* argv[]) {
     // Answer --help, and refuse unknown options, before any window opens.
     for (int i = 1; i < argc; ++i) {
         const char* a = argv[i];
         if (!std::strcmp(a, "--help") || !std::strcmp(a, "-h")) { std::fputs(kUsage, stdout); return 0; }
-        static const char* known[] = {"--cdclient", "--like", "--edits", "--screenshot", "--build", "--mset"};
+        static const char* known[] = {"--cdclient", "--like", "--edits", "--screenshot", "--build", "--mset", "--window-screenshot"};
         if (a[0] == '-' && a[1] == '-') {
             bool ok = false;
             for (const char* k : known) ok = ok || !std::strcmp(a, k);
@@ -57,7 +61,7 @@ int main(int argc, char* argv[]) {
     // Handle command-line arguments
     QStringList args = app.arguments();
     args.removeFirst();
-    QString cdclient, like, edits, shot, mset;
+    QString cdclient, like, edits, shot, winShot, mset;
     bool build = false;
     QStringList positional;
     for (int i = 0; i < args.size(); ++i) {
@@ -67,6 +71,7 @@ int main(int argc, char* argv[]) {
         else if (a == "--like") like = next();
         else if (a == "--edits") edits = next();
         else if (a == "--screenshot") { shot = next(); build = true; }
+        else if (a == "--window-screenshot") winShot = next();
         else if (a == "--build") build = true;
         else if (a == "--mset") mset = next();
         else positional << a;
@@ -79,6 +84,15 @@ int main(int argc, char* argv[]) {
     }
     // The zone loads in the background; the remaining steps run once it is in.
     if (!shot.isEmpty()) window.setAutoScreenshot(shot);
+    if (!winShot.isEmpty()) {
+        if (build) window.setAutoScreenshot(winShot, true);
+        else window.whenLoaded([&window, winShot]() {
+            QTimer::singleShot(800, &window, [&window, winShot]() {
+                window.grab().save(winShot);
+                QApplication::quit();
+            });
+        });
+    }
     window.whenLoaded([&window, edits, like, build]() {
         if (!edits.isEmpty()) window.loadEditsFile(edits.toStdString());
         window.whenLoaded([&window, like, build]() {

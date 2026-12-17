@@ -129,13 +129,14 @@ std::vector<ZoneInfo> CdClientDb::get_zones() const {
 
     std::vector<ZoneInfo> zones;
     auto stmt = prepare(db_.get(),
-        "SELECT zoneID, zoneName, zoneControlTemplate FROM ZoneTable ORDER BY zoneID");
+        "SELECT zoneID, zoneName, zoneControlTemplate, DisplayDescription FROM ZoneTable ORDER BY zoneID");
 
     while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
         ZoneInfo z;
         z.zone_id = static_cast<uint32_t>(sqlite3_column_int(stmt.get(), 0));
         z.zone_name = col_text(stmt.get(), 1);
         z.zone_control_lot = static_cast<uint32_t>(sqlite3_column_int(stmt.get(), 2));
+        z.display_name = col_text(stmt.get(), 3);
         zones.push_back(std::move(z));
     }
 

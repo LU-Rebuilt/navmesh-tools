@@ -216,16 +216,26 @@ so they are a reference, not ground truth:
 
 ## Visual editor
 
-`navmesh_editor` is a Recast-demo style editor around the same pipeline:
+`navmesh_editor` is a Recast-demo style editor around the same pipeline.
+Press **F1** in it for the user guide (getting started, controls, colours,
+object roles, every setting, saving, problems). Every control explains itself
+when hovered, and Help > *What's This?* (Shift+F1) explains the one clicked.
 
-- **Parameters**: agent, voxel, region, edge and detail settings; the tile grid
+- **Start tab**: the workflow as numbered steps that tick off as you go:
+  choose the client folder, load a zone, optionally match a shipped `.bin`,
+  generate, check, save. The toolbar has the same main actions, and the empty
+  view says what to do next. Zones load and build in the background.
+- **Colour legend** in the corner of the view (View > *Show Colour Legend*).
+
+- **Build Settings tab**: agent, voxel, region, edge and detail settings (the
+  last three under *Show advanced settings*, with *Reset to Defaults*); the tile grid
   (Build > *Match Shipped .bin* takes a shipped mesh's settings, origin and
   extent and tiles, and shows it as the reference); cropping at the zone's
   boundary; reachability pruning; threads.
   Builds run in the background.
 - **Object roles**: every object is coloured by what the build does with it
   (grey/brown geometry, red carver, orange both, faint ignored). Change a role
-  from the Objects tab buttons or the right-click menu: *auto* (the rules above),
+  from the Objects tab (filter by name, LOT or role) or the right-click menu: *auto* (the rules above),
   *geometry*, *carve*, *both* or *ignore*.
 - **Edits files**: File > *Save Edits* writes the roles you changed and the build
   settings to JSON (see `src/zone_edits.h`); `navmesh_cli build --edits` builds
@@ -238,7 +248,8 @@ so they are a reference, not ground truth:
   draws the path (yellow), logging its length or that the end is unreachable.
 
 Command line: `navmesh_editor [--cdclient <sqlite>] <client root> [zone]
-[--edits zone.json] [--like shipped.bin] [--build] [--screenshot out.png]`.
+[--edits zone.json] [--like shipped.bin] [--build] [--screenshot out.png]
+[--window-screenshot out.png]`; `--help` lists them.
 
 ## Building
 

@@ -24,6 +24,9 @@
 #include <QMenu>
 #include <QCheckBox>
 #include <QThread>
+#include <QFrame>
+#include <QLineEdit>
+#include <QList>
 
 #include <functional>
 #include <memory>
@@ -31,6 +34,8 @@
 struct dtNavMesh;
 
 namespace navmesh_editor {
+
+class HelpDialog;
 
 class EditorWindow : public QMainWindow {
     Q_OBJECT
@@ -58,7 +63,11 @@ public:
     bool matchShipped(const std::string& bin);
     bool loadEditsFile(const std::string& path);
     void generate() { onGenerate(); }
-    void setAutoScreenshot(const QString& png) { autoScreenshot_ = png; }
+    // whole_window: the whole window instead of the 3D view.
+    void setAutoScreenshot(const QString& png, bool whole_window = false) {
+        autoScreenshot_ = png;
+        autoScreenshotWindow_ = whole_window;
+    }
 
 private slots:
     void onSetClientRoot();
@@ -79,9 +88,19 @@ private slots:
     void onLoadEdits();
     void onSaveEdits();
     void onPathPoint(float x, float y, float z, bool isEnd);
+    void showHelp(const QString& section);
+    void clearPathTest();
+    void applyObjectFilter();
 
 private:
     void closeEvent(QCloseEvent* event) override;
+    bool eventFilter(QObject* obj, QEvent* ev) override;
+
+    // Tick off the Start tab's steps and enable what can be used now.
+    void updateSteps();
+    // The hint in the middle of the empty viewport.
+    void updateViewHint();
+    void positionOverlays();
 
     // Read current Recast config from the UI spinboxes.
     navmesh::BuildConfig currentConfig() const;
@@ -102,8 +121,10 @@ private:
     // Enable or disable the controls that must wait while a zone loads.
     void setLoading(bool loading);
 
-    // Create the parameter panel dock widget.
-    QWidget* createParamPanel();
+    // The right-hand tabs.
+    QWidget* createStartPanel();
+    QWidget* createSettingsPanel();
+    QWidget* createObjectsPanel();
 
     // Populate zone combo box from CDClient ZoneTable.
     void populateZoneList();
@@ -135,7 +156,36 @@ private:
     QThread* loadThread_ = nullptr;     // zone load in progress (reads cdclient_)
     std::vector<std::function<void()>> afterLoad_;
     QString autoScreenshot_;
-    QPushButton* genBtn_ = nullptr;
+    bool autoScreenshotWindow_ = false;
+    uint32_t loadingZoneId_ = 0;
+    bool savedMset_ = false;
+
+    // Actions shared by the menus, toolbar and Start tab
+    QAction* clientRootAct_ = nullptr;
+    QAction* openMsetAct_ = nullptr;
+    QAction* saveMsetAct_ = nullptr;
+    QAction* matchAct_ = nullptr;
+    QAction* generateAct_ = nullptr;
+    QAction* guideAct_ = nullptr;
+
+    // Start tab
+    QLabel* stepTitle_[6] = {};
+    QFrame* stepBox_[6] = {};
+    QLabel* rootPathLabel_ = nullptr;
+    QLabel* zoneStatusLabel_ = nullptr;
+    QLabel* buildStatusLabel_ = nullptr;
+
+    // Build Settings tab
+    QCheckBox* advancedCheck_ = nullptr;
+    QList<QWidget*> advancedWidgets_;
+
+    // Objects tab
+    QLineEdit* objectFilter_ = nullptr;
+
+    // Viewport overlays and help window
+    QLabel* viewHint_ = nullptr;
+    QLabel* legend_ = nullptr;
+    HelpDialog* help_ = nullptr;
 
     // Tile grid from a shipped .bin (origin / extent), prune, threads
     navmesh::BuildConfig grid_;

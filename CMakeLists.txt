@@ -64,7 +64,7 @@ set(CMAKE_AUTOMOC ON)
 
 add_executable(navmesh_editor
     src/navmesh_editor.cpp
-    src/editor_window.cpp src/editor_window.h
+    src/editor_window.cpp src/editor_window.h src/editor_help.cpp src/editor_help.h
     src/navmesh_gl_widget.cpp src/navmesh_gl_widget.h
 )
 target_link_libraries(navmesh_editor PRIVATE navmesh_core gl_viewport qt_common)

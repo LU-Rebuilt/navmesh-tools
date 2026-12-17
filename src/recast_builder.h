@@ -22,10 +22,10 @@ struct BuildConfig {
     float agent_max_climb = 0.9f;   // Max step height
     float agent_max_slope = 45.0f;  // Max walkable slope (degrees)
     int tile_size         = 32;     // Tile width in cells
-    float edge_max_len    = 12.0f;  // Max edge length (in cells)
-    float edge_max_error  = 1.3f;   // Edge simplification error
-    int region_min_size   = 8;      // Min region area (cells²)
-    int region_merge_size = 20;     // Merge regions smaller than this
+    float edge_max_len    = 12.0f;  // Max edge length (world units; 0 = no limit)
+    float edge_max_error  = 1.3f;   // Edge simplification error (cells)
+    int region_min_size   = 8;      // Min region side (cells); area = this squared
+    int region_merge_size = 20;     // Merge regions smaller than this side (cells), squared
     float detail_sample_dist     = 6.0f;
     float detail_sample_max_error = 1.0f;
     int max_verts_per_poly = 6;
