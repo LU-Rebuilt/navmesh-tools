@@ -58,10 +58,20 @@ engine's job at run time, not the navmesh's.
   `shapeType` 0), with `create_physics` set, a physics asset that is not
   `NO_PHYSICS`, `add_to_navmesh` set, and neither `navmesh_carver` nor
   `carver_only` (`LWOSimplePhysComponent::CreatePhysics`). The HKX is the
-  level's `hkx_name`, else the CDClient `physics_asset`. ControllablePhysics,
-  primitive shapes and user-built models (`physicsUserGen`) add nothing.
-- **Carved out**: the area under and inside each HKX-shaped SimplePhysics,
-  PhantomPhysics (40) or RigidBodyPhantom (20) object with `navmesh_carver=1`
+  level's `hkx_name`, else the CDClient `physics_asset`. ControllablePhysics
+  and user-built models (`physicsUserGen`) add nothing.
+- **Primitives**: objects placed with `primitiveModelType` (the level
+  editor's PrimitiveModel objects, LOT 10042 solid and 14505 phantom) follow
+  the same flags, with the shape the client's physics builds for them:
+  type 1 a box of `primitiveModelValueX` x `Y` x `Z` standing on its
+  position (raised by half its height, `PrimitiveModelType::AdjustPosition`),
+  types 2 and 3 an upright cylinder of radius X and height Y, anything else
+  a sphere of radius X resting on its position; all times the object's scale.
+  The client's own primitive branch sends no navmesh flags with these shapes,
+  but levels set them on primitives (about 400 with `add_to_navmesh`, and a
+  phantom primitive carver in 2001), so they are honoured.
+- **Carved out**: the area under and inside each SimplePhysics,
+  PhantomPhysics (40) or RigidBodyPhantom (20) object (HKX or primitive) with `navmesh_carver=1`
   or `carver_only=1` is removed before the walkable area is eroded by the
   agent radius, so agents keep that distance from it.
 - Not in the static mesh: destroyable objects also cut the live navmesh
@@ -89,44 +99,46 @@ one of them with `--like` gives:
 
 | Zone | Tiles (shipped / built) | Polys | Walkable m² | Footprint IoU | Build s |
 |---|---|---|---|---|---|
-| 1000 | 6280 / 6276 | 9515 / 15959 | 65478 / 128503 | 0.797 | 9 |
-| 1001 | 6346 / 6334 | 8613 / 15797 | 61237 / 125559 | 0.800 | 9 |
-| 1100 | 9134 / 8998 | 19502 / 20541 | 759810 / 899453 | 0.761 | 12 |
-| 1101 | 2125 / 2101 | 7652 / 8817 | 389373 / 427775 | 0.765 | 5 |
+| 1000 | 6280 / 6276 | 9515 / 15959 | 65478 / 128503 | 0.797 | 8 |
+| 1001 | 6346 / 6334 | 8613 / 16624 | 61237 / 133707 | 0.791 | 7 |
+| 1100 | 9134 / 8998 | 19502 / 20541 | 759810 / 899453 | 0.761 | 9 |
+| 1101 | 2125 / 2101 | 7652 / 8817 | 389373 / 427775 | 0.765 | 4 |
 | 1102 | 343 / 181 | 1119 / 715 | 50115 / 19557 | 0.303 | 1 |
 | 1150 | 343 / 181 | 1119 / 715 | 50115 / 19557 | 0.303 | 1 |
 | 1151 | 206 / 204 | 671 / 748 | 28740 / 30318 | 0.797 | 1 |
-| 1152 | 1780 / 1771 | 4965 / 5350 | 378205 / 412188 | 0.812 | 4 |
-| 1200 | 8829 / 8829 | 23137 / 38243 | 766428 / 2142887 | 0.817 | 23 |
-| 1201 | 3831 / 3701 | 7080 / 8925 | 74591 / 110972 | 0.761 | 5 |
-| 1203 | 14773 / 14434 | 18380 / 17342 | 922973 / 907984 | 0.970 | 10 |
-| 1204 | 10132 / 9216 | 12432 / 14591 | 189519 / 216692 | 0.758 | 6 |
+| 1152 | 1780 / 1771 | 4965 / 5350 | 378205 / 412188 | 0.812 | 3 |
+| 1200 | 8829 / 8829 | 23137 / 38249 | 766428 / 2142858 | 0.817 | 19 |
+| 1201 | 3831 / 3701 | 7080 / 8925 | 74591 / 110972 | 0.761 | 4 |
+| 1203 | 14773 / 14434 | 18380 / 17342 | 922973 / 907984 | 0.970 | 8 |
+| 1204 | 10132 / 9207 | 12432 / 14698 | 189519 / 214458 | 0.747 | 5 |
 | 1250 | 1254 / 1193 | 1815 / 1833 | 66878 / 65150 | 0.750 | 1 |
 | 1251 | 714 / 646 | 1136 / 1076 | 31957 / 39107 | 0.702 | 1 |
-| 1260 | 13430 / 13430 | 16462 / 26451 | 1224051 / 1870160 | 0.960 | 19 |
-| 1300 | 15960 / 15601 | 33531 / 32313 | 951028 / 963372 | 0.754 | 19 |
-| 1350 | 1289 / 623 | 2186 / 1281 | 63561 / 27045 | 0.315 | 1 |
-| 1400 | 8169 / 8134 | 17045 / 25017 | 241169 / 497909 | 0.681 | 34 |
+| 1260 | 13430 / 13430 | 16462 / 26451 | 1224051 / 1870160 | 0.960 | 13 |
+| 1300 | 15960 / 15601 | 33531 / 32313 | 951028 / 963372 | 0.754 | 14 |
+| 1350 | 1289 / 623 | 2186 / 1281 | 63561 / 27045 | 0.315 | 0 |
+| 1400 | 8169 / 8134 | 17045 / 25017 | 241169 / 497909 | 0.681 | 26 |
 | 1402 | 807 / 807 | 1445 / 1556 | 57683 / 60815 | 0.953 | 2 |
-| 1403 | 1444 / 1444 | 4540 / 3941 | 1111337 / 1107074 | 0.994 | 8 |
-| 1450 | 1326 / 395 | 2248 / 1096 | 82298 / 16382 | 0.191 | 2 |
-| 1600 | 1075 / 1072 | 2201 / 2240 | 67854 / 67202 | 0.991 | 2 |
+| 1403 | 1444 / 1444 | 4540 / 3941 | 1111337 / 1107074 | 0.994 | 7 |
+| 1450 | 1326 / 395 | 2248 / 1096 | 82298 / 16382 | 0.191 | 1 |
+| 1600 | 1075 / 1072 | 2201 / 2240 | 67854 / 67202 | 0.991 | 1 |
 | 1601 | 2107 / 1887 | 4567 / 4515 | 81723 / 104698 | 0.554 | 3 |
-| 1602 | 2601 / 2601 | 3535 / 4534 | 157052 / 169507 | 0.871 | 10 |
-| 1603 | 3901 / 3893 | 5564 / 7240 | 227457 / 266265 | 0.853 | 8 |
-| 1604 | 4700 / 4244 | 12553 / 11253 | 266905 / 266987 | 0.781 | 7 |
+| 1602 | 2601 / 2601 | 3535 / 4534 | 157052 / 169507 | 0.871 | 8 |
+| 1603 | 3901 / 3893 | 5564 / 7240 | 227457 / 266265 | 0.853 | 6 |
+| 1604 | 4700 / 4244 | 12553 / 11253 | 266905 / 266987 | 0.781 | 6 |
 | 1700 | 1228 / 1227 | 2107 / 2098 | 64817 / 64922 | 0.994 | 2 |
-| 1800 | 11235 / 11030 | 27710 / 26933 | 1038931 / 1192368 | 0.788 | 23 |
-| 1900 | 10032 / 10030 | 24107 / 26015 | 811131 / 903173 | 0.979 | 27 |
-| 2000 | 484 / 411 | 26536 / 29990 | 6694872 / 5552709 | 0.780 | 43 |
-| 2001 | 1849 / 1849 | 2775 / 2791 | 164138 / 166570 | 0.955 | 1 |
+| 1800 | 11235 / 11030 | 27710 / 26933 | 1038931 / 1192368 | 0.788 | 17 |
+| 1900 | 10032 / 10029 | 24107 / 26051 | 811131 / 903502 | 0.979 | 20 |
+| 2000 | 484 / 411 | 26536 / 30036 | 6694872 / 5557207 | 0.780 | 33 |
+| 2001 | 1849 / 1800 | 2775 / 2804 | 164138 / 175599 | 0.926 | 1 |
 
 IoU is the share of 0.5 m cells walkable in either mesh that are walkable in
 both. The shipped meshes were baked by hand with differing settings and inputs,
 so they are a reference, not ground truth:
 
-- 1203, 1260, 1402, 1403, 1600, 1700, 1900 and 2001 match closely
-  (IoU ≥ 0.95); most other zones are 0.7–0.87.
+- 1203, 1260, 1402, 1403, 1600, 1700 and 1900 match closely (IoU ≥ 0.95);
+  most other zones are 0.7–0.93.
+- 2001 (0.93) has a phantom primitive navmesh carver (LOT 14505) that the
+  shipped mesh does not carve.
 - 1000 and 1001 have an invisible blocker (LOT 2212) under the ship, a slab
   850 m across with `add_to_navmesh` set. By the client's rules it is in the
   mesh, as an island nothing can reach; the shipped meshes leave it out.

@@ -1,4 +1,5 @@
 #include "zone_geometry.h"
+#include "common/primitives/primitives.h"
 
 #include "netdevil/zone/luz/luz_reader.h"
 #include "netdevil/zone/lvl/lvl_reader.h"
@@ -193,7 +194,11 @@ struct ObjectLdfSettings {
     bool add_to_navmesh = true;
     bool navmesh_carver = false;   // carve it out of the navmesh
     bool carver_only = false;      // carve only
-    bool has_primitive = false;    // primitiveModelType: a primitive shape, not an HKX
+    // primitiveModelType and primitiveModelValueX/Y/Z: a primitive shape in
+    // place of the HKX (PrimitiveModelType::LoadFromConfig 0x00f80de0).
+    bool has_primitive = false;
+    int32_t primitive_type = 0;
+    float primitive_x = 0, primitive_y = 0, primitive_z = 0;
     bool has_shape_type = false;   // shapeType: replaces PhysicsComponent.pcShapeType
     int32_t shape_type = 0;
     bool physics_user_gen = false; // physicsUserGen: the HKX of a user-built model
@@ -215,12 +220,55 @@ static ObjectLdfSettings parse_ldf_settings(const lu::assets::LvlObject& obj) {
         else if (k == "add_to_navmesh") s.add_to_navmesh = ldf_true(v);
         else if (k == "navmesh_carver") s.navmesh_carver = ldf_true(v);
         else if (k == "carver_only") s.carver_only = ldf_true(v);
-        else if (k == "primitiveModelType") s.has_primitive = true;
+        else if (k == "primitiveModelType") { s.has_primitive = true; s.primitive_type = std::atoi(v.c_str()); }
+        else if (k == "primitiveModelValueX") s.primitive_x = static_cast<float>(std::atof(v.c_str()));
+        else if (k == "primitiveModelValueY") s.primitive_y = static_cast<float>(std::atof(v.c_str()));
+        else if (k == "primitiveModelValueZ") s.primitive_z = static_cast<float>(std::atof(v.c_str()));
         else if (k == "shapeType") { s.has_shape_type = true; s.shape_type = std::atoi(v.c_str()); }
         else if (k == "physicsUserGen") s.physics_user_gen = ldf_true(v);
         else if (k == "hkx_name") s.hkx_name = v;
     }
     return s;
+}
+
+// The physics shape of a primitive, as the client builds it. The LDF type maps
+// to a shape (PrimitiveModelType 0x00f55ed0): 1 box, 2 (cone) and 3
+// cylinder, anything else a sphere. LWOSimplePhysComponent::CreatePhysics
+// (0x00cb1d10) then makes: a box of X x Y x Z (times the scale), rotated with
+// the object and raised by half its height (PrimitiveModelType::AdjustPosition
+// 0x00f55e00), so it stands on its position; an upright cylinder of radius X
+// from the position up Y; a sphere of radius X, unrotated, raised by its
+// radius.
+static ObjectGeo make_primitive(uint32_t lot, const ObjectLdfSettings& ldf, const Placement& at) {
+    ObjectGeo obj;
+    obj.lot = lot;
+    obj.source = "primitive";
+    const float sx = ldf.primitive_x, sy = ldf.primitive_y, sz = ldf.primitive_z;
+    lu::assets::PrimitiveMesh pm;
+    Placement where = at;
+    if (ldf.primitive_type == 1) {
+        obj.label = "LOT " + std::to_string(lot) + " — box primitive";
+        pm = lu::assets::generate_box(0, 0, 0, sx * 0.5f, sy * 0.5f, sz * 0.5f);
+        where.pos[1] += sy * at.scale * 0.5f;
+    } else if (ldf.primitive_type == 2 || ldf.primitive_type == 3) {
+        obj.label = "LOT " + std::to_string(lot) + " — cylinder primitive";
+        const float a[3] = {0, 0, 0}, b[3] = {0, sy, 0};
+        pm = lu::assets::generate_cylinder(a, b, sx);
+    } else {
+        obj.label = "LOT " + std::to_string(lot) + " — sphere primitive";
+        pm = lu::assets::generate_sphere(0, 0, 0, sx);
+        where.rot[0] = where.rot[1] = where.rot[2] = 0;
+        where.rot[3] = 1;
+        where.pos[1] += sx * at.scale;
+    }
+    if (sx <= 0) return obj;
+    for (size_t i = 0; i + 2 < pm.vertices.size(); i += 3)
+        obj_add_vertex(obj, pm.vertices[i], pm.vertices[i + 1], pm.vertices[i + 2]);
+    for (size_t i = 0; i + 2 < pm.indices.size(); i += 3)
+        obj_add_triangle(obj, static_cast<int>(pm.indices[i]), static_cast<int>(pm.indices[i + 1]),
+                         static_cast<int>(pm.indices[i + 2]));
+    place(obj, where);
+    return obj;
 }
 
 static bool node_type_can_contribute(lu::assets::LvlNodeType stored) {
@@ -422,7 +470,7 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
     std::vector<uint32_t> lot_list(unique_lots.begin(), unique_lots.end());
     auto asset_map = cdclient.resolve_lots(lot_list);
 
-    int hkx_loaded = 0, skipped = 0;
+    int hkx_loaded = 0, prim_loaded = 0, skipped = 0;
 
     // The HKX the client loads: the level's hkx_name, else the CDClient
     // physics_asset, under physics/.
@@ -453,14 +501,19 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         //    LWORigidBodyPhantomComponent::LoadTemplateData (0x00cb90f0): an HKX
         //    shape never adds to the navmesh, and carves when navmesh_carver or
         //    carver_only is set.
-        //  - ControllablePhysics and primitive shapes send nothing.
+        //  - Primitive shapes (primitiveModelType) carry the same level flags
+        //    and are taken the same way, with the shape the client builds for
+        //    them (make_primitive).
+        //  - ControllablePhysics sends nothing.
         const int type = asset ? asset->physics_component_type : 0;
         const int shape = ldf.has_shape_type && type == 3 ? ldf.shape_type : (asset ? asset->pc_shape_type : -1);
         const bool hkx_shape = asset && !ldf.has_primitive && !ldf.physics_user_gen && shape == 0;
+        const bool primitive = asset && ldf.has_primitive;
+        const bool created = ldf.create_physics && asset && asset->physics_asset != "NO_PHYSICS";
         const bool carver = ldf.navmesh_carver || ldf.carver_only;
         bool geometry = false, carve = false;
-        if (inst.node_ok && hkx_shape) {
-            if (type == 3 && ldf.create_physics) {
+        if (inst.node_ok && (hkx_shape || primitive)) {
+            if (type == 3 && created) {
                 geometry = ldf.add_to_navmesh && !carver;
                 carve = carver;
             } else if (type == 40 || type == 20) {
@@ -475,8 +528,10 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         }
 
         ObjectGeo obj;
-        fs::path hkx_file = find_hkx(*asset, ldf);
-        if (!hkx_file.empty()) {
+        if (primitive) {
+            obj = make_primitive(inst.lot, ldf, inst.at);
+            if (!obj.triangles.empty()) { geo.prim_tris += static_cast<int>(obj.triangles.size()); prim_loaded++; }
+        } else if (fs::path hkx_file = find_hkx(*asset, ldf); !hkx_file.empty()) {
             // (Without a file the client falls back to a 2x2x2 box physics
             // shape, which it does not send to the navmesh.)
             obj = load_hkx_collision(hkx_file, inst.at);
@@ -526,8 +581,10 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
 
     std::cerr << "Zone " << zone_id << " geometry loaded:\n"
               << "  " << geo.objects.size() << " object meshes\n"
-              << "  " << geo.terrain_tris << " terrain + " << geo.hkx_tris << " HKX triangles\n"
-              << "  " << hkx_loaded << " HKX, " << geo.carvers << " carvers, " << skipped << " skipped\n";
+              << "  " << geo.terrain_tris << " terrain + " << geo.hkx_tris << " HKX + " << geo.prim_tris
+              << " primitive triangles\n"
+              << "  " << hkx_loaded << " HKX, " << prim_loaded << " primitive, " << geo.carvers << " carvers, "
+              << skipped << " skipped\n";
 
     return geo;
 }

@@ -164,7 +164,7 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
             "</ul>"
             "<h3>Layers</h3>"
             "<ul>"
-            "<li><b style='color:#999'>Grey/brown</b> — Geometry (terrain, HKX collision)</li>"
+            "<li><b style='color:#999'>Grey/brown</b> — Geometry (terrain, HKX collision, primitives)</li>"
             "<li><b style='color:#e33'>Red</b> — Carvers (area removed from the mesh)</li>"
             "<li><b style='color:#e90'>Orange</b> — Geometry that is also carved</li>"
             "<li><b style='color:#666'>Faint</b> — Ignored objects</li>"
