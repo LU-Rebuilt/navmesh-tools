@@ -23,14 +23,14 @@ without the editor:
 
 ```
 navmesh_cli inspect <file.bin>
-navmesh_cli build --client <client root> --cdclient <CDServer.sqlite> --zone <id>
+navmesh_cli build --client <client root> [--cdclient <CDServer.sqlite>] --zone <id>
                   [--like shipped.bin] [--threads N] [--cell S] [--tile N]
                   [--radius R] [--height H] [--climb C] [--slope deg] [--prune 0|1]
                   [--crop 0|1] [--edits zone.json] [--tilecache 1] [--max-obstacles N] -o <out>
 navmesh_cli compare <reference.bin> <new.bin> [--cell 0.5] [--image diff.ppm]
 navmesh_cli tilecache-check <file.tcbin> [-o plain.bin] [--box cx cy cz hx hy hz yaw]
                   [--cylinder x y z r h]
-navmesh_cli footprints --client <client root> --cdclient <CDServer.sqlite> -o <footprints.sqlite>
+navmesh_cli footprints --client <client root> [--cdclient <CDServer.sqlite>] -o <footprints.sqlite>
 ```
 
 `--like` takes the cell size, tile size, grid origin and extent, agent height,

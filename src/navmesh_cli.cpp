@@ -2,7 +2,7 @@
 // without the editor.
 //
 //   navmesh_cli inspect <file.bin>
-//   navmesh_cli build --client <root> --cdclient <CDServer.sqlite> --zone <id>
+//   navmesh_cli build --client <root> [--cdclient <CDServer.sqlite>] --zone <id>
 //                     [--like shipped.bin] [--threads N] [--cell S] [--tile N]
 //                     [--radius R] [--height H] [--climb C] [--slope deg] [--prune 0|1]
 //                     [--crop 0|1] [--edits zone.json] -o <out.bin>
@@ -17,7 +17,7 @@
 //                     [--box cx cy cz hx hy hz yaw] [--cylinder x y z r h]
 //   (loads the set as a server would, builds every tile, optionally adds an
 //   obstacle and reports the walkable area before and after)
-//   navmesh_cli footprints --client <root> --cdclient <sqlite> -o <footprints.sqlite>
+//   navmesh_cli footprints --client <root> [--cdclient <sqlite>] -o <footprints.sqlite>
 //   (obstacle footprints of every physics asset; schema in footprints.h)
 
 #include "cdclient_db.h"
@@ -61,14 +61,14 @@ int usage() {
     std::cerr <<
         "usage:\n"
         "  navmesh_cli inspect <file.bin>\n"
-        "  navmesh_cli build --client <root> --cdclient <sqlite> --zone <id> [--like shipped.bin]\n"
+        "  navmesh_cli build --client <root> [--cdclient <sqlite>] --zone <id> [--like shipped.bin]\n"
         "                    [--threads N] [--cell S] [--tile N] [--radius R] [--height H] [--climb C] [--slope deg]\n"
         "                    [--prune 0|1] [--crop 0|1] [--edits zone.json] [--objects 1] -o <out.bin>\n"
         "                    [--tilecache 1] [--max-obstacles N]\n"
         "  navmesh_cli compare <reference.bin> <new.bin> [--cell 0.5] [--image diff.ppm]\n"
         "  navmesh_cli tilecache-check <file.tcbin> [-o plain.bin] [--box cx cy cz hx hy hz yaw]\n"
         "                    [--cylinder x y z r h]\n"
-        "  navmesh_cli footprints --client <root> --cdclient <sqlite> -o <footprints.sqlite>\n";
+        "  navmesh_cli footprints --client <root> [--cdclient <sqlite>] -o <footprints.sqlite>\n";
     return 2;
 }
 
@@ -110,8 +110,7 @@ int cmd_build(int argc, char** argv) {
         if (argv[i][0] != '-') return usage();
         opt[argv[i]] = argv[i + 1];
     }
-    if (!opt.count("--client") || !opt.count("--cdclient") || !opt.count("--zone") || !opt.count("-o"))
-        return usage();
+    if (!opt.count("--client") || !opt.count("--zone") || !opt.count("-o")) return usage();
 
     std::optional<ZoneEdits> edits;
     if (opt.count("--edits")) edits = load_edits(opt["--edits"]);
@@ -128,8 +127,10 @@ int cmd_build(int argc, char** argv) {
     if (opt.count("--crop")) cfg.crop = opt["--crop"] != "0";
     if (opt.count("--threads")) cfg.threads = std::stoi(opt["--threads"]);
 
+    // Without --cdclient: the client's own (res/cdclient.sqlite, or a newer res/cdclient.fdb).
     CdClientDb db;
-    db.open(opt["--client"], opt["--cdclient"]);
+    if (opt.count("--cdclient")) db.open(opt["--client"], opt["--cdclient"]);
+    else db.open(opt["--client"]);
     const auto t0 = std::chrono::steady_clock::now();
     ZoneGeometry geo = load_zone_geometry(db, static_cast<uint32_t>(std::stoul(opt["--zone"])));
     if (edits) std::cerr << "edits: " << apply_edits(geo, *edits) << " of " << edits->roles.size() << " objects\n";
@@ -210,9 +211,11 @@ int cmd_tilecache_check(int argc, char** argv) {
 int cmd_footprints(int argc, char** argv) {
     std::map<std::string, std::string> opt;
     for (int i = 0; i + 1 < argc; i += 2) opt[argv[i]] = argv[i + 1];
-    if (!opt.count("--client") || !opt.count("--cdclient") || !opt.count("-o")) return usage();
+    if (!opt.count("--client") || !opt.count("-o")) return usage();
+    // Without --cdclient: the client's own (res/cdclient.sqlite, or a newer res/cdclient.fdb).
     CdClientDb db;
-    db.open(opt["--client"], opt["--cdclient"]);
+    if (opt.count("--cdclient")) db.open(opt["--client"], opt["--cdclient"]);
+    else db.open(opt["--client"]);
     const FootprintStats st = write_footprints(db, opt["-o"]);
     std::printf("%s: %d LOTs, %d assets (%d boxes, %d cylinders); %d assets missing, %d without collision, "
                 "%d not covered by their boxes\n",
