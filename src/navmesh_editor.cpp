@@ -60,10 +60,15 @@ int main(int argc, char* argv[]) {
         window.setClientRoot(positional[0].toStdString());
         if (positional.size() >= 2) window.loadZone(static_cast<uint32_t>(positional[1].toULong()));
     }
-    if (!edits.isEmpty()) window.loadEditsFile(edits.toStdString());
-    if (!like.isEmpty()) window.matchShipped(like.toStdString());
+    // The zone loads in the background; the remaining steps run once it is in.
     if (!shot.isEmpty()) window.setAutoScreenshot(shot);
-    if (build) window.generate();
+    window.whenLoaded([&window, edits, like, build]() {
+        if (!edits.isEmpty()) window.loadEditsFile(edits.toStdString());
+        window.whenLoaded([&window, like, build]() {
+            if (!like.isEmpty()) window.matchShipped(like.toStdString());
+            if (build) window.generate();
+        });
+    });
 
     return app.exec();
 }

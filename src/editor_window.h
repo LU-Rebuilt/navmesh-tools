@@ -25,6 +25,9 @@
 #include <QCheckBox>
 #include <QThread>
 
+#include <functional>
+#include <memory>
+
 struct dtNavMesh;
 
 namespace navmesh_editor {
@@ -38,8 +41,12 @@ public:
     // Set client root and load CDClient database.
     bool setClientRoot(const std::string& path);
 
-    // Load a specific zone (client root must be set first).
+    // Start loading a zone in the background (client root must be set first);
+    // false if it could not start. The window stays responsive; the zone appears
+    // when the load finishes.
     bool loadZone(uint32_t zone_id);
+    // Run `fn` once no zone load is running: now, or after the current load.
+    void whenLoaded(std::function<void()> fn);
 
     // Load an existing MSET navmesh file.
     bool loadMset(const std::string& path);
@@ -89,6 +96,11 @@ private:
     void updatePath();
     // Install a freshly built navmesh.
     void finishBuild(dtNavMesh* mesh, double seconds, const QString& error);
+    // Install a zone loaded in the background (or report why it failed).
+    void finishLoad(uint32_t zone_id, std::shared_ptr<navmesh::ZoneGeometry> geo,
+                    double seconds, const QString& error);
+    // Enable or disable the controls that must wait while a zone loads.
+    void setLoading(bool loading);
 
     // Create the parameter panel dock widget.
     QWidget* createParamPanel();
@@ -120,6 +132,8 @@ private:
     uint32_t currentZoneId_ = 0;
     std::string cdclientPath_;          // explicit CDClient sqlite (else found under res/)
     QThread* buildThread_ = nullptr;
+    QThread* loadThread_ = nullptr;     // zone load in progress (reads cdclient_)
+    std::vector<std::function<void()>> afterLoad_;
     QString autoScreenshot_;
     QPushButton* genBtn_ = nullptr;
 

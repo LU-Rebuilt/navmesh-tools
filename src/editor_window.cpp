@@ -267,6 +267,7 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
 
 EditorWindow::~EditorWindow() {
     if (buildThread_) buildThread_->wait();
+    if (loadThread_) loadThread_->wait();
     if (reference_) dtFreeNavMesh(reference_);
     if (navmesh_) {
         dtFreeNavMesh(navmesh_);
@@ -575,6 +576,10 @@ void EditorWindow::populateZoneList() {
 // ---------------------------------------------------------------------------
 
 bool EditorWindow::setClientRoot(const std::string& path) {
+    if (loadThread_) {
+        log("Wait for the zone to finish loading before changing the client.");
+        return false;
+    }
     try {
         QApplication::setOverrideCursor(Qt::WaitCursor);
         if (cdclientPath_.empty()) cdclient_.open(std::filesystem::path(path));
@@ -610,41 +615,91 @@ bool EditorWindow::loadZone(uint32_t zone_id) {
             "Set the client root directory first.");
         return false;
     }
-
-    try {
-        QApplication::setOverrideCursor(Qt::WaitCursor);
-        geometry_ = navmesh::load_zone_geometry(cdclient_, zone_id);
-        QApplication::restoreOverrideCursor();
-
-        glWidget_->loadSourceGeometry(geometry_);
-        glWidget_->clearPath();
-        hasStart_ = hasEnd_ = false;
-        currentZoneId_ = zone_id;
-        populateObjectList();
-
-        // Sync terrain toggle with auto-hide state
-        if (terrainToggle_ && !geometry_.objects.empty() &&
-            geometry_.objects[0].source == "terrain") {
-            bool terrainVis = glWidget_->isObjectVisible(0);
-            terrainToggle_->setChecked(terrainVis);
-            if (!terrainVis) log("Terrain auto-hidden (far from objects)");
-        }
-
-        log(QString("Zone %1 loaded: %2 objects, %3 terrain + %4 HKX + %5 NIF + %6 primitive tris")
-            .arg(zone_id).arg(geometry_.objects.size())
-            .arg(geometry_.terrain_tris).arg(geometry_.hkx_tris)
-            .arg(geometry_.nif_tris).arg(geometry_.prim_tris));
-
-        setWindowTitle(QString("Navmesh Editor — Zone %1").arg(zone_id));
-        return true;
-    } catch (const std::exception& e) {
-        QApplication::restoreOverrideCursor();
-        QMessageBox::warning(this, "Load Error",
-            QString("Failed to load zone %1:\n%2")
-                .arg(zone_id)
-                .arg(QString::fromStdString(e.what())));
+    if (loadThread_) {
+        log("A zone is already loading.");
         return false;
     }
+
+    // Reading the zone (LUZ, LVLs, terrain, every HKX/NIF) takes seconds to
+    // minutes, so it runs on a worker thread. The worker only reads cdclient_,
+    // and the controls that could change it are disabled until it finishes.
+    setLoading(true);
+    statusBar()->showMessage(QString("Loading zone %1...").arg(zone_id));
+    log(QString("Loading zone %1...").arg(zone_id));
+    QPointer<EditorWindow> self(this);
+    const navmesh::CdClientDb* db = &cdclient_;
+    loadThread_ = QThread::create([self, db, zone_id]() {
+        QElapsedTimer timer;
+        timer.start();
+        auto geo = std::make_shared<navmesh::ZoneGeometry>();
+        QString error;
+        try {
+            *geo = navmesh::load_zone_geometry(*db, zone_id);
+        } catch (const std::exception& e) {
+            error = QString::fromStdString(e.what());
+        }
+        const double secs = timer.elapsed() / 1000.0;
+        QMetaObject::invokeMethod(qApp, [self, zone_id, geo, secs, error]() {
+            if (self) self->finishLoad(zone_id, geo, secs, error);
+        }, Qt::QueuedConnection);
+    });
+    connect(loadThread_, &QThread::finished, loadThread_, &QObject::deleteLater);
+    loadThread_->start();
+    return true;
+}
+
+void EditorWindow::finishLoad(uint32_t zone_id, std::shared_ptr<navmesh::ZoneGeometry> geo,
+                              double seconds, const QString& error) {
+    if (loadThread_) loadThread_->wait();
+    loadThread_ = nullptr;
+    setLoading(false);
+    auto pending = std::move(afterLoad_);
+    afterLoad_.clear();
+    if (!error.isEmpty()) {
+        statusBar()->clearMessage();
+        QMessageBox::warning(this, "Load Error",
+            QString("Failed to load zone %1:\n%2").arg(zone_id).arg(error));
+        return;  // the steps queued behind this load need its zone
+    }
+
+    geometry_ = std::move(*geo);
+    glWidget_->loadSourceGeometry(geometry_);
+    glWidget_->clearPath();
+    hasStart_ = hasEnd_ = false;
+    currentZoneId_ = zone_id;
+    populateObjectList();
+
+    // Sync terrain toggle with auto-hide state
+    if (terrainToggle_ && !geometry_.objects.empty() &&
+        geometry_.objects[0].source == "terrain") {
+        bool terrainVis = glWidget_->isObjectVisible(0);
+        terrainToggle_->setChecked(terrainVis);
+        if (!terrainVis) log("Terrain auto-hidden (far from objects)");
+    }
+
+    const QString msg = QString("Zone %1 loaded in %2 s: %3 objects, %4 terrain + %5 HKX + %6 NIF + %7 primitive tris")
+        .arg(zone_id).arg(seconds, 0, 'f', 1).arg(geometry_.objects.size())
+        .arg(geometry_.terrain_tris).arg(geometry_.hkx_tris)
+        .arg(geometry_.nif_tris).arg(geometry_.prim_tris);
+    log(msg);
+    statusBar()->showMessage(msg, 10000);
+    setWindowTitle(QString("Navmesh Editor — Zone %1").arg(zone_id));
+
+    for (auto& fn : pending) fn();
+}
+
+void EditorWindow::whenLoaded(std::function<void()> fn) {
+    if (loadThread_) afterLoad_.push_back(std::move(fn));
+    else fn();
+}
+
+void EditorWindow::setLoading(bool loading) {
+    zoneCombo_->setEnabled(!loading && !zones_.empty());
+    loadZoneBtn_->setEnabled(!loading && !zones_.empty());
+    clientRootBtn_->setEnabled(!loading);
+    genBtn_->setEnabled(!loading && !buildThread_);
+    if (loading) QApplication::setOverrideCursor(Qt::BusyCursor);
+    else QApplication::restoreOverrideCursor();
 }
 
 bool EditorWindow::loadMset(const std::string& path) {
@@ -720,6 +775,11 @@ void EditorWindow::onSaveMset() {
 }
 
 void EditorWindow::onGenerate() {
+    if (loadThread_) {
+        whenLoaded([this]() { onGenerate(); });
+        log("The build will start when the zone has loaded.");
+        return;
+    }
     if (geometry_.objects.empty()) {
         QMessageBox::warning(this, "No Geometry",
             "Load a zone first (select zone and click Load Zone).");
@@ -1036,7 +1096,12 @@ bool EditorWindow::loadEditsFile(const std::string& file) {
     try {
         auto edits = navmesh::load_edits(file);
         if (edits.zone && edits.zone != currentZoneId_) {
+            // Load the edits' zone first, then apply them.
             if (!loadZone(edits.zone)) return false;
+            whenLoaded([this, file]() {
+                if (currentZoneId_ != 0) loadEditsFile(file);
+            });
+            return true;
         }
         if (edits.config) applyConfig(*edits.config);
         for (auto& obj : geometry_.objects) navmesh::set_role(obj, navmesh::ObjectRole::Auto);
