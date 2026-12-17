@@ -51,10 +51,11 @@ shows it over the zone, and saves it in the format DarkflameServer reads.</p>
 <p>The <b>Start</b> tab on the right walks through these steps and ticks each one off.</p>
 <ol>
 <li><b>Choose the client folder.</b> Pick your unpacked LU client folder: the one that holds
-<code>res/</code> (or <code>res/</code> itself). The editor needs the CDClient database as
-SQLite: <code>res/cdclient.sqlite</code> (or <code>CDServer.sqlite</code>). If you only have
-<code>cdclient.fdb</code>, convert it first with <code>fdb_converter</code>, or point
-<i>File &gt; Set CDClient Database</i> at a SQLite file somewhere else.</li>
+<code>res/</code> (or <code>res/</code> itself). The editor reads the client's CDClient database:
+<code>res/cdclient.sqlite</code> (or <code>CDServer.sqlite</code>), or <code>res/cdclient.fdb</code> when
+that is newer or there is no SQLite copy. The FDB is converted into a cache outside the client
+(<code>~/.cache/LU-Rebuilt/cdclient</code>) and converted again whenever it changes. To use another
+database, choose <i>File &gt; Set CDClient Database</i>.</li>
 <li><b>Load a zone.</b> Pick it in the list (only zones whose files are in your client are
 listed) and press <i>Load Zone</i>. Big zones take a while; the window stays usable meanwhile.</li>
 <li><b>(Optional) Match a shipped mesh.</b> If you have the zone's existing <code>.bin</code>
@@ -187,11 +188,12 @@ See the project README.</p>
 
 <h2><a name="faq"></a>Problems</h2>
 <table>
-<tr><td><b>"No CDClient SQLite database found"</b></td><td>The client folder has no
-<code>cdclient.sqlite</code>. Convert <code>cdclient.fdb</code> with <code>fdb_converter</code>, or use
+<tr><td><b>"No CDClient database found"</b></td><td>The folder has neither <code>res/cdclient.fdb</code>
+nor <code>res/cdclient.sqlite</code>. Choose the folder that holds <code>res/</code>, or use
 <i>File &gt; Set CDClient Database</i>.</td></tr>
-<tr><td><b>The zone list is empty</b></td><td>None of the zones' map files were found under
-<code>res/maps</code>. Check that the client is unpacked.</td></tr>
+<tr><td><b>Zones are missing from the list</b></td><td>Only zones in the CDClient's ZoneTable whose map file
+is under <code>res/maps</code> are listed. The console says which database was read when the client
+opened; if it is an old SQLite copy, the newer FDB's zones are missing until it is re-read.</td></tr>
 <tr><td><b>Nothing to see after loading</b></td><td>Press <b>F</b> to fit the view.</td></tr>
 <tr><td><b>Walkable areas on roofs or outside the map</b></td><td>Turn on <i>Keep only what the spawn
 point and objects reach</i>, or match the shipped mesh.</td></tr>

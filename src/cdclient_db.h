@@ -63,9 +63,12 @@ public:
     CdClientDb();
     ~CdClientDb();
 
-    // Open a CDClient SQLite database.
-    // client_root is the root of the client install (parent of res/).
-    // Searches for cdclient.sqlite / CDClient.sqlite / CDServer.sqlite in res/.
+    // Open the CDClient of a client install. client_root is the install's root
+    // (parent of res/) or res/ itself. Uses res/cdclient.sqlite (or
+    // CDClient.sqlite / CDServer.sqlite), unless res/cdclient.fdb is newer or
+    // there is no SQLite copy: then the FDB, converted to SQLite in a cache
+    // outside the client ($XDG_CACHE_HOME/LU-Rebuilt/cdclient) and reconverted
+    // when the FDB changes.
     void open(const std::filesystem::path& client_root);
     // Open with an explicit CDClient SQLite file (e.g. a server's CDServer.sqlite),
     // for a client folder that has none.
@@ -95,6 +98,9 @@ public:
     std::unordered_map<std::string, FeatureVersion> feature_versions() const;
 
     const std::filesystem::path& client_root() const { return client_root_; }
+    // Which database is open, in words (e.g. "cdclient.fdb (converted; it is
+    // newer than cdclient.sqlite)").
+    const std::string& source() const { return source_; }
 
 private:
     struct Deleter {
@@ -103,6 +109,7 @@ private:
 
     std::unique_ptr<sqlite3, Deleter> db_;
     std::filesystem::path client_root_;
+    std::string source_;
 };
 
 } // namespace navmesh

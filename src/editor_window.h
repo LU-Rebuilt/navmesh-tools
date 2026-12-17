@@ -91,6 +91,8 @@ private slots:
     void onPathPoint(float x, float y, float z, bool isEnd);
     void showHelp(const QString& section);
     void clearPathTest();
+    void clearNavmesh();     // drop the generated/opened navmesh (the zone stays)
+    void clearReference();   // drop the reference outline (the matched grid stays)
     void flyTo(float x, float y, float z);
 
 private:
@@ -170,6 +172,9 @@ private:
     QAction* matchAct_ = nullptr;
     QAction* generateAct_ = nullptr;
     QAction* guideAct_ = nullptr;
+    QAction* clearNavAct_ = nullptr;
+    QAction* clearRefAct_ = nullptr;
+    QAction* clearAllAct_ = nullptr;
 
     // Start tab
     QLabel* stepTitle_[6] = {};

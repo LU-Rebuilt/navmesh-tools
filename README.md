@@ -226,6 +226,14 @@ when hovered, and Help > *What's This?* (Shift+F1) explains the one clicked.
   generate, check, save. The toolbar has the same main actions, and the empty
   view says what to do next. Zones load and build in the background.
 - **Colour legend** in the corner of the view (View > *Show Colour Legend*).
+- **Clear**: Build > *Clear Navmesh* / *Clear Reference* / *Clear Both* (also on
+  the toolbar) take them off the view while the zone stays loaded; loading
+  another zone clears them too.
+- **CDClient**: read from `res/cdclient.sqlite`, or from `res/cdclient.fdb` when
+  that is newer or there is no SQLite copy (as in modded clients whose FDB is
+  edited). The FDB is converted into `$XDG_CACHE_HOME/LU-Rebuilt/cdclient`
+  (never into the client) and converted again when it changes. `navmesh_cli`
+  does the same.
 
 - **Build Settings tab**: agent, voxel, region, edge and detail settings (the
   last three under *Show advanced settings*, with *Reset to Defaults*); the tile grid

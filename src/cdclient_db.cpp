@@ -2,7 +2,12 @@
 
 #include <sqlite3.h>
 
+#include "netdevil/database/fdb/fdb_reader.h"
+
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <unordered_map>
@@ -47,65 +52,112 @@ CdClientDb::CdClientDb() = default;
 
 CdClientDb::~CdClientDb() = default;
 
+namespace {
+
+// A SQLite file that opens and has a ZoneTable (a 0-byte or unrelated file does not).
+bool usable_cdclient(const std::filesystem::path& p) {
+    sqlite3* db = nullptr;
+    bool ok = false;
+    if (sqlite3_open_v2(p.string().c_str(), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK) {
+        sqlite3_stmt* st = nullptr;
+        ok = sqlite3_prepare_v2(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ZoneTable'", -1, &st,
+                                nullptr) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW;
+        sqlite3_finalize(st);
+    }
+    if (db) sqlite3_close(db);
+    return ok;
+}
+
+// Where an FDB's conversion is cached: outside the client, which tools must
+// not write to. $XDG_CACHE_HOME/LU-Rebuilt/cdclient (else ~/.cache/...), one
+// file per FDB path, named by a hash of the path.
+std::filesystem::path fdb_cache_path(const std::filesystem::path& fdb) {
+    namespace fs = std::filesystem;
+    fs::path base;
+    if (const char* x = std::getenv("XDG_CACHE_HOME"); x && *x) base = x;
+    else if (const char* h = std::getenv("HOME"); h && *h) base = fs::path(h) / ".cache";
+    else if (const char* l = std::getenv("LOCALAPPDATA"); l && *l) base = l;
+    else base = fs::temp_directory_path();
+    const std::string key = fs::absolute(fdb).lexically_normal().string();
+    uint64_t h = 1469598103934665603ull;  // FNV-1a
+    for (unsigned char c : key) { h ^= c; h *= 1099511628211ull; }
+    char name[32];
+    std::snprintf(name, sizeof(name), "%016llx.sqlite", static_cast<unsigned long long>(h));
+    return base / "LU-Rebuilt" / "cdclient" / name;
+}
+
+} // namespace
+
 void CdClientDb::open(const std::filesystem::path& client_root) {
     namespace fs = std::filesystem;
 
-    // User can point to either:
-    //   1. The client root (parent of res/), e.g. /path/to/client/
-    //   2. The res/ directory itself, e.g. /path/to/client/res/
-    // We normalize client_root_ to always be the parent of res/ so that
-    // asset lookups like client_root_ / "res" / "maps" work consistently.
+    // The user can point at the client root (parent of res/) or at res/
+    // itself; client_root_ is always the parent of res/ so that lookups like
+    // client_root_ / "res" / "maps" work.
+    const bool is_res = !fs::exists(client_root / "res") &&
+                        (fs::exists(client_root / "cdclient.fdb") || fs::exists(client_root / "cdclient.sqlite") ||
+                         fs::exists(client_root / "CDServer.sqlite") || fs::exists(client_root / "maps"));
+    const fs::path res = is_res ? client_root : client_root / "res";
+    const fs::path root = is_res ? client_root.parent_path() : client_root;
 
-    fs::path db_path;
-
-    // Try as client root (contains res/)
-    std::vector<fs::path> via_res = {
-        client_root / "res" / "cdclient.sqlite",
-        client_root / "res" / "CDClient.sqlite",
-        client_root / "res" / "CDServer.sqlite",
-    };
-    for (const auto& c : via_res) {
-        if (fs::exists(c)) {
-            db_path = c;
-            client_root_ = client_root;
-            break;
-        }
+    // The SQLite databases in res/, and the client's own cdclient.fdb.
+    fs::path sqlite_path;
+    for (const char* name : {"cdclient.sqlite", "CDClient.sqlite", "CDServer.sqlite"}) {
+        const fs::path c = res / name;
+        if (fs::exists(c) && usable_cdclient(c)) { sqlite_path = c; break; }
     }
+    fs::path fdb_path;
+    for (const char* name : {"cdclient.fdb", "CDClient.fdb"})
+        if (fs::exists(res / name)) { fdb_path = res / name; break; }
 
-    // Try as res/ directory itself (contains cdclient directly)
-    if (db_path.empty()) {
-        std::vector<fs::path> direct = {
-            client_root / "cdclient.sqlite",
-            client_root / "CDClient.sqlite",
-            client_root / "CDServer.sqlite",
-        };
-        for (const auto& c : direct) {
-            if (fs::exists(c)) {
-                db_path = c;
-                // The user pointed at res/ — go up one level so
-                // client_root_ / "res" resolves correctly.
-                client_root_ = client_root.parent_path();
-                break;
-            }
+    // A SQLite copy older than the client's FDB misses whatever was added to
+    // the FDB since (zones, objects): read the FDB then, converted into a cache
+    // outside the client folder.
+    fs::path db_path = sqlite_path;
+    source_.clear();
+    if (!fdb_path.empty() &&
+        (sqlite_path.empty() || fs::last_write_time(fdb_path) > fs::last_write_time(sqlite_path))) {
+        const fs::path cache = fdb_cache_path(fdb_path);
+        const bool fresh = fs::exists(cache) && fs::last_write_time(cache) >= fs::last_write_time(fdb_path) &&
+                           usable_cdclient(cache);
+        if (!fresh) {
+            std::cerr << "Converting " << fdb_path << " to " << cache << "\n";
+            std::ifstream f(fdb_path, std::ios::binary | std::ios::ate);
+            if (!f) throw std::runtime_error("Cannot read " + fdb_path.string());
+            std::vector<uint8_t> data(static_cast<size_t>(f.tellg()));
+            f.seekg(0);
+            f.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
+            fs::create_directories(cache.parent_path());
+            fs::path tmp = cache;
+            tmp += ".tmp";
+            fs::remove(tmp);
+            lu::assets::fdb_to_sqlite_direct(data, tmp.string());
+            fs::rename(tmp, cache);
         }
+        db_path = cache;
+        source_ = fdb_path.filename().string() + (sqlite_path.empty()
+                      ? " (converted; no SQLite copy in res/)"
+                      : " (converted; it is newer than " + sqlite_path.filename().string() + ")");
+    } else if (!sqlite_path.empty()) {
+        source_ = sqlite_path.filename().string();
     }
 
     if (db_path.empty()) {
         throw std::runtime_error(
-            "No CDClient SQLite database found in " + client_root.string() +
-            ". Expected cdclient.sqlite in the selected directory or its res/ subdirectory.\n"
-            "Use fdb_converter to convert cdclient.fdb to SQLite first.");
+            "No CDClient database found in " + client_root.string() +
+            ". Expected res/cdclient.fdb or res/cdclient.sqlite under the selected folder.");
     }
+    client_root_ = root;
 
-    // Open SQLite
     sqlite3* raw_db = nullptr;
     if (sqlite3_open_v2(db_path.string().c_str(), &raw_db,
                         SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+        if (raw_db) sqlite3_close(raw_db);
         throw std::runtime_error("Cannot open CDClient: " + db_path.string());
     }
     db_.reset(raw_db);
 
-    std::cerr << "CDClient loaded: " << db_path << "\n";
+    std::cerr << "CDClient loaded: " << db_path << " (" << source_ << ")\n";
 }
 
 void CdClientDb::open(const std::filesystem::path& client_root, const std::filesystem::path& sqlite_path) {
@@ -118,6 +170,7 @@ void CdClientDb::open(const std::filesystem::path& client_root, const std::files
         throw std::runtime_error("Cannot open CDClient: " + sqlite_path.string());
     }
     db_.reset(raw_db);
+    source_ = sqlite_path.filename().string() + " (chosen)";
 }
 
 bool CdClientDb::is_open() const {

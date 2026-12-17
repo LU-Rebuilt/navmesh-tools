@@ -91,6 +91,19 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
     generateAct_->setToolTip("Build the navmesh from the loaded zone with the current settings (Ctrl+G)");
     connect(generateAct_, &QAction::triggered, this, &EditorWindow::onGenerate);
 
+    clearNavAct_ = new QAction(std_icon(QStyle::SP_DialogDiscardButton), "Clear &Navmesh", this);
+    clearNavAct_->setShortcut(QKeySequence("Ctrl+Shift+N"));
+    clearNavAct_->setToolTip("Remove the generated or opened navmesh from the view (the zone stays loaded)");
+    connect(clearNavAct_, &QAction::triggered, this, &EditorWindow::clearNavmesh);
+    clearRefAct_ = new QAction("Clear &Reference", this);
+    clearRefAct_->setShortcut(QKeySequence("Ctrl+Shift+R"));
+    clearRefAct_->setToolTip("Remove the magenta reference outline. A matched tile grid is kept: use Free Grid for that.");
+    connect(clearRefAct_, &QAction::triggered, this, &EditorWindow::clearReference);
+    clearAllAct_ = new QAction("Clear &Both", this);
+    clearAllAct_->setShortcut(QKeySequence("Ctrl+Shift+Del"));
+    clearAllAct_->setToolTip("Remove the navmesh, the reference and the test path, leaving only the zone");
+    connect(clearAllAct_, &QAction::triggered, [this]() { clearNavmesh(); clearReference(); });
+
     guideAct_ = new QAction(std_icon(QStyle::SP_DialogHelpButton), "&User Guide", this);
     guideAct_->setShortcut(QKeySequence::HelpContents);
     guideAct_->setIconText("Help");
@@ -120,6 +133,10 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
     buildMenu->addAction(matchAct_);
     buildMenu->addAction("&Compare with Reference", this, &EditorWindow::onCompare);
     buildMenu->addAction("Clear &Path Test", this, &EditorWindow::clearPathTest);
+    buildMenu->addSeparator();
+    buildMenu->addAction(clearNavAct_);
+    buildMenu->addAction(clearRefAct_);
+    buildMenu->addAction(clearAllAct_);
     buildMenu->setToolTipsVisible(true);
 
     // View menu
@@ -282,6 +299,20 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
     tb->addAction(matchAct_);
     tb->addAction(generateAct_);
     tb->addAction(saveMsetAct_);
+    {
+        // Clear, with a menu for the reference / both.
+        auto* clearBtn = new QToolButton;
+        clearBtn->setDefaultAction(clearNavAct_);
+        clearBtn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        clearBtn->setPopupMode(QToolButton::MenuButtonPopup);
+        auto* clearMenu = new QMenu(clearBtn);
+        clearMenu->addAction(clearNavAct_);
+        clearMenu->addAction(clearRefAct_);
+        clearMenu->addAction(clearAllAct_);
+        clearBtn->setMenu(clearMenu);
+        clearNavAct_->setIconText("Clear");
+        tb->addWidget(clearBtn);
+    }
     tb->addSeparator();
     tb->addAction(guideAct_);
 
@@ -410,8 +441,9 @@ QWidget* EditorWindow::createStartPanel() {
 
     // 1. Client folder
     auto* s1 = addStep(0, "Choose the client folder",
-                       "Your unpacked LU client: the folder that holds <code>res/</code>. It needs "
-                       "<code>res/cdclient.sqlite</code> (convert <code>cdclient.fdb</code> with fdb_converter).");
+                       "Your unpacked LU client: the folder that holds <code>res/</code>. Its CDClient is read "
+                       "from <code>res/cdclient.fdb</code> or <code>res/cdclient.sqlite</code>, whichever is newer "
+                       "(the FDB is converted into a cache outside the client).");
     clientRootBtn_ = new QPushButton(style()->standardIcon(QStyle::SP_DirOpenIcon), "Choose Folder...");
     connect(clientRootBtn_, &QPushButton::clicked, this, &EditorWindow::onSetClientRoot);
     s1->addWidget(clientRootBtn_);
@@ -485,6 +517,11 @@ QWidget* EditorWindow::createStartPanel() {
     auto* rolesHelp = new QPushButton("About Roles");
     connect(rolesHelp, &QPushButton::clicked, [this]() { showHelp("roles"); });
     row5->addWidget(clearPath);
+    auto* clearNav = new QToolButton;
+    clearNav->setDefaultAction(clearNavAct_);
+    clearNav->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    clearNav->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    row5->addWidget(clearNav);
     row5->addWidget(compare);
     row5->addWidget(rolesHelp);
     s5->addLayout(row5);
@@ -551,6 +588,9 @@ void EditorWindow::updateSteps() {
     if (building) buildStatusLabel_->setText("Building... the window stays usable.");
     generateAct_->setEnabled(!loading && !building && !geometry_.objects.empty());
     saveMsetAct_->setEnabled(navmesh_ != nullptr);
+    clearNavAct_->setEnabled(navmesh_ != nullptr && !building);
+    clearRefAct_->setEnabled(reference_ != nullptr);
+    clearAllAct_->setEnabled((navmesh_ != nullptr && !building) || reference_ != nullptr);
     updateViewHint();
 }
 
@@ -597,6 +637,31 @@ bool EditorWindow::eventFilter(QObject* obj, QEvent* ev) {
 void EditorWindow::showHelp(const QString& section) {
     if (!help_) help_ = new HelpDialog(this);
     help_->showSection(section);
+}
+
+void EditorWindow::clearNavmesh() {
+    if (buildThread_) return;  // the build will install its own
+    if (navmesh_) {
+        dtFreeNavMesh(navmesh_);
+        navmesh_ = nullptr;
+        log("Navmesh cleared.");
+    }
+    glWidget_->loadNavmesh(nullptr);
+    hasStart_ = hasEnd_ = false;
+    glWidget_->clearPath();
+    savedMset_ = false;
+    buildStatusLabel_->clear();
+    updateSteps();
+}
+
+void EditorWindow::clearReference() {
+    if (reference_) {
+        dtFreeNavMesh(reference_);
+        reference_ = nullptr;
+        log("Reference cleared.");
+    }
+    glWidget_->loadReference(nullptr);
+    updateSteps();
 }
 
 void EditorWindow::clearPathTest() {
@@ -896,11 +961,16 @@ bool EditorWindow::setClientRoot(const std::string& path) {
     }
     try {
         QApplication::setOverrideCursor(Qt::WaitCursor);
+        statusBar()->showMessage("Opening the client's CDClient (a changed cdclient.fdb is converted first; "
+                                 "this can take a few seconds)...");
+        QApplication::processEvents();
         if (cdclientPath_.empty()) cdclient_.open(std::filesystem::path(path));
         else cdclient_.open(std::filesystem::path(path), std::filesystem::path(cdclientPath_));
         QApplication::restoreOverrideCursor();
 
         clientRootBtn_->setText("Change Folder...");
+        log(QString("Client %1: CDClient from %2").arg(QString::fromStdString(cdclient_.client_root().string()),
+                                                       QString::fromStdString(cdclient_.source())));
 
         populateZoneList();
         setWindowTitle(QString("Navmesh Editor — %1")
@@ -975,6 +1045,11 @@ void EditorWindow::finishLoad(uint32_t zone_id, std::shared_ptr<navmesh::ZoneGeo
         return;  // the steps queued behind this load need its zone
     }
 
+    // A navmesh or reference from another zone would sit on top of this one.
+    if (zone_id != currentZoneId_) {
+        clearNavmesh();
+        clearReference();
+    }
     geometry_ = std::move(*geo);
     glWidget_->loadSourceGeometry(geometry_);
     glWidget_->clearPath();
