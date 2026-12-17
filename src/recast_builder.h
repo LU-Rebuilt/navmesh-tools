@@ -81,6 +81,9 @@ constexpr uint16_t kNavFlagNoPlayer = 0x02;
 constexpr uint16_t kNavFlagNoEnemy = 0x04;
 constexpr uint16_t kNavFlagNoPet = 0x08;
 constexpr uint8_t kNavAreaWalkable = 63;  // RC_WALKABLE_AREA
+// Flag bits 0x10 and up, and area ids 1-55, are left free: DarkflameServer
+// plans its own bits for doors, gates and unbuilt quickbuild surfaces in the
+// same layout.
 
 // The dtQueryFilter exclude flags for a walker class (WalkerBits, one bit):
 // set them with setExcludeFlags on the class's filter.
