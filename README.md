@@ -235,7 +235,11 @@ when hovered, and Help > *What's This?* (Shift+F1) explains the one clicked.
   Builds run in the background.
 - **Object roles**: every object is coloured by what the build does with it
   (grey/brown geometry, red carver, orange both, faint ignored). Change a role
-  from the Objects tab (filter by name, LOT or role) or the right-click menu: *auto* (the rules above),
+  from the Objects tab or the right-click menu. The Objects tab lays the zone
+  out as its files do (LUZ > terrain, scenes (LVL), spawner paths > objects),
+  lists every placed object (also those left out, grouped by the reason), and
+  shows the selected one's source, placement, physics flags, build decision
+  and config. Choose a role from these: *auto* (the rules above),
   *geometry*, *carve*, *both* or *ignore*.
 - **Edits files**: File > *Save Edits* writes the roles you changed and the build
   settings to JSON (see `src/zone_edits.h`); `navmesh_cli build --edits` builds

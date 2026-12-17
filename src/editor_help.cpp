@@ -114,7 +114,20 @@ in the <b>Objects</b> tab or with right-click in the view.</p>
 <tr><td><b>both</b></td><td>Solid geometry, and carved as well.</td></tr>
 <tr><td><b>ignore</b></td><td>Left out of the build, as if it was not there.</td></tr>
 </table>
-<p>Objects you changed get a <b>*</b> in the list. Changes take effect at the next <i>Generate</i>.
+<h3>The Objects tab</h3>
+<p>The tab shows the zone the way its files lay it out. The zone file (LUZ) holds the <b>terrain</b>
+(a RAW heightmap), its <b>scenes</b> (LVL files, each placing objects) and its <b>spawner paths</b>
+(which place an object at each waypoint). Under each scene and path the objects are sorted into
+<b>In the navmesh</b> and <b>Left out</b>; left-out objects are grouped by the reason, for example
+no physics shape, missing collision file, changes at run time (smashables, moving platforms), or not
+on the server. Three or more copies of the same LOT share one node.</p>
+<p>Select a row to see its details below the tree: where it comes from, its position, its physics
+and flags (<code>add_to_navmesh</code>, <code>navmesh_carver</code>, ...), what the build did and why,
+and its config. Double-click a row, or press <i>Fly To</i>, to move the view there. The search
+box finds objects by name, LOT, type, file or reason. The drop-down shows only objects in the
+navmesh, only left-out objects, or only the ones you changed. Right-click an object in the
+view and choose <i>Show Details</i> to find it in the tree.</p>
+<p>Objects you changed get a <b>*</b> in the tree. Changes take effect at the next <i>Generate</i>.
 Save them with <i>File &gt; Save Edits</i>.</p>
 
 <h2><a name="settings"></a>Build settings</h2>

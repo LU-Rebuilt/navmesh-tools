@@ -255,6 +255,20 @@ std::unordered_map<uint32_t, LotAsset> CdClientDb::resolve_lots(
     return results;
 }
 
+std::unordered_map<uint32_t, LotName> CdClientDb::lot_names(const std::vector<uint32_t>& lots) const {
+    std::unordered_map<uint32_t, LotName> out;
+    if (!db_) return out;
+    auto stmt = prepare(db_.get(), "SELECT name, type FROM Objects WHERE id = ?");
+    for (uint32_t lot : lots) {
+        if (out.count(lot)) continue;
+        sqlite3_reset(stmt.get());
+        sqlite3_bind_int(stmt.get(), 1, static_cast<int>(lot));
+        if (sqlite3_step(stmt.get()) == SQLITE_ROW)
+            out[lot] = LotName{col_text(stmt.get(), 0), col_text(stmt.get(), 1)};
+    }
+    return out;
+}
+
 std::vector<LotAsset> CdClientDb::physics_lots() const {
     std::vector<LotAsset> out;
     if (!db_) return out;

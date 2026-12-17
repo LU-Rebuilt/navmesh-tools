@@ -45,11 +45,84 @@ struct ObjectGeo {
     // What the rules above decided, before any edit (see zone_edits.h).
     bool auto_geometry = true;
     bool auto_carve = false;
+
+    // The ZoneGeometry::placed entry this object comes from (-1: terrain).
+    int placed = -1;
+};
+
+// A scene of the zone: one LVL file listed in the LUZ.
+struct SceneInfo {
+    uint32_t id = 0;             // LUZ scene id
+    uint32_t layer = 0;          // LUZ layer: 0 general, 1 audio
+    std::string name;            // LUZ scene name
+    std::string file;            // LVL file, relative to the LUZ
+    int objects = 0;             // objects placed in it
+    bool missing = false;        // the file is not there
+};
+
+// A LUZ spawner path: makes its LOT at each waypoint when active on load.
+struct SpawnerPathInfo {
+    std::string name;
+    uint32_t lot = 0;
+    bool active_on_load = false;
+    int waypoints = 0;
+};
+
+// What the build did with a placed object.
+enum class PlacedOutcome {
+    Geometry,        // rasterized (walkable or blocking)
+    Carve,           // cut out of the navmesh
+    Both,            // both
+    NoShape,         // no physics shape that reaches the navmesh (flags, component, NO_PHYSICS...)
+    NoFile,          // the collision file is missing or empty
+    Runtime,         // changes at run time: smashable or moving platform, applied by the server
+    NotLoaded,       // the server never has it: player, zone control, client only, feature off
+};
+const char* outcome_name(PlacedOutcome o);
+
+// Every object the zone places, used by the build or not, with where it comes
+// from in the zone's files and why the build took it or left it out.
+struct PlacedObject {
+    uint32_t lot = 0;
+    uint64_t object_id = 0;
+    std::string name;            // CDClient Objects.name
+    std::string type;            // CDClient Objects.type
+    int scene = -1;              // index into ZoneGeometry::scenes, or -1
+    int path = -1;               // index into ZoneGeometry::paths, or -1
+    int waypoint = -1;           // waypoint index on that path
+    uint32_t spawner_lot = 0;    // 176 when a spawner in the scene made it (lot is its spawntemplate)
+    uint32_t node_type = 0;      // LVL node type (LvlNodeType)
+    float pos[3] = {0, 0, 0};
+    float rot[4] = {0, 0, 0, 1}; // quaternion x, y, z, w
+    float scale = 1.0f;
+
+    // Physics as the client sets it up.
+    int physics_component = 0;   // 3 SimplePhysics, 40 PhantomPhysics, 20 RigidBodyPhantom, 1 Controllable, 0 none
+    std::string physics_asset;   // hkx_name from the level, else PhysicsComponent.physics_asset
+    std::string primitive;       // "box", "cylinder", "sphere" for a primitive shape, else empty
+    bool add_to_navmesh = true, navmesh_carver = false, carver_only = false;
+    bool create_physics = true, marked_as_phantom = false;
+    bool destroyable = false, moving_platform = false;
+
+    PlacedOutcome outcome = PlacedOutcome::NoShape;
+    std::string reason;          // why, in words
+
+    // The object's config (LDF) as key, value text.
+    std::vector<std::pair<std::string, std::string>> config;
 };
 
 struct ZoneGeometry {
     // Per-object geometry (terrain is objects[0] if present)
     std::vector<ObjectGeo> objects;
+
+    // How the zone's files are laid out: the LUZ, its terrain, its scenes and
+    // spawner paths, and every object they place (see PlacedObject).
+    uint32_t zone_id = 0;
+    std::string zone_file;       // LUZ, relative to res/maps
+    std::string terrain_file;    // RAW, relative to the LUZ
+    std::vector<SceneInfo> scenes;
+    std::vector<SpawnerPathInfo> paths;
+    std::vector<PlacedObject> placed;
 
     // Stats
     int terrain_tris = 0;

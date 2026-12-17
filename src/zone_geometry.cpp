@@ -428,6 +428,19 @@ std::filesystem::path find_physics_file(const std::filesystem::path& client_root
 // Zone loading — full pipeline
 // ---------------------------------------------------------------------------
 
+const char* outcome_name(PlacedOutcome o) {
+    switch (o) {
+        case PlacedOutcome::Geometry: return "geometry";
+        case PlacedOutcome::Carve: return "carve";
+        case PlacedOutcome::Both: return "both";
+        case PlacedOutcome::NoShape: return "no navmesh shape";
+        case PlacedOutcome::NoFile: return "missing collision";
+        case PlacedOutcome::Runtime: return "runtime";
+        case PlacedOutcome::NotLoaded: return "not on the server";
+    }
+    return "?";
+}
+
 std::filesystem::path find_zone_file(const CdClientDb& cdclient, uint32_t zone_id) {
     for (const auto& z : cdclient.get_zones())
         if (z.zone_id == zone_id) {
@@ -481,6 +494,9 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
     }
     if (luz_path.empty())
         throw std::runtime_error("Zone " + std::to_string(zone_id) + " not found in " + maps_dir.string());
+    geo.zone_id = zone_id;
+    geo.zone_file = luz_path.lexically_relative(maps_dir).generic_string();
+    geo.terrain_file = luz.raw_path;
 
     // Load terrain as the first object
     if (!luz.raw_path.empty()) {
@@ -502,14 +518,23 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         uint64_t object_id = 0;
         Placement at;
         ObjectLdfSettings ldf;
+        int scene = -1, path = -1, waypoint = -1;
+        uint32_t spawner_lot = 0, node_type = 0;
+        std::vector<std::pair<std::string, std::string>> config;
     };
     std::vector<ObjInst> instances;
     std::unordered_set<uint32_t> unique_lots;
 
     for (const auto& scene : luz.scenes) {
         if (scene.filename.empty()) continue;
+        const int scene_idx = static_cast<int>(geo.scenes.size());
+        geo.scenes.push_back(SceneInfo{scene.id, scene.type, scene.name, scene.filename});
         fs::path lvl_path = luz_path.parent_path() / scene.filename;
-        if (!fs::exists(lvl_path)) { std::cerr << "  Warning: scene not found: " << lvl_path << "\n"; continue; }
+        if (!fs::exists(lvl_path)) {
+            std::cerr << "  Warning: scene not found: " << lvl_path << "\n";
+            geo.scenes.back().missing = true;
+            continue;
+        }
 
         std::ifstream f(lvl_path, std::ios::binary | std::ios::ate);
         auto sz = f.tellg(); f.seekg(0);
@@ -520,10 +545,17 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
             auto lvl = lu::assets::lvl_parse(data);
             std::cerr << "  Scene '" << scene.name << "': " << lvl.objects.size() << " objects\n";
 
+            geo.scenes[scene_idx].objects = static_cast<int>(lvl.objects.size());
             for (const auto& obj : lvl.objects) {
                 geo.total_objects++;
                 ObjInst inst;
                 inst.lot = obj.lot;
+                inst.scene = scene_idx;
+                inst.node_type = static_cast<uint32_t>(obj.node_type);
+                for (const auto& e : obj.config)
+                    inst.config.emplace_back(e.key, e.type_id >= 0 && e.type_id != 255
+                                                        ? std::to_string(e.type_id) + ":" + e.raw_value
+                                                        : e.raw_value);
                 inst.object_id = obj.object_id;
                 inst.at.pos[0] = obj.position.x; inst.at.pos[1] = obj.position.y; inst.at.pos[2] = obj.position.z;
                 inst.at.rot[0] = obj.rotation.x; inst.at.rot[1] = obj.rotation.y;
@@ -532,7 +564,10 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
                 inst.ldf = parse_ldf_settings(obj);
                 // A spawner makes its template at its own place, with its own
                 // settings.
-                if (obj.lot == kSpawnerLot && inst.ldf.spawn_template) inst.lot = inst.ldf.spawn_template;
+                if (obj.lot == kSpawnerLot && inst.ldf.spawn_template) {
+                    inst.lot = inst.ldf.spawn_template;
+                    inst.spawner_lot = kSpawnerLot;
+                }
                 unique_lots.insert(inst.lot);
                 instances.push_back(std::move(inst));
             }
@@ -544,13 +579,19 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
     // Spawner paths in the LUZ: a spawner that is active on load makes its LOT
     // at each waypoint, with that waypoint's settings.
     for (const auto& path : luz.paths) {
-        if (path.path_type != lu::assets::LuzPathType::Spawner || !path.spawner.activate_on_load ||
-            !path.spawner.spawned_lot)
-            continue;
+        if (path.path_type != lu::assets::LuzPathType::Spawner) continue;
+        const int path_idx = static_cast<int>(geo.paths.size());
+        geo.paths.push_back(SpawnerPathInfo{path.name, path.spawner.spawned_lot, path.spawner.activate_on_load != 0,
+                                            static_cast<int>(path.waypoints.size())});
+        if (!path.spawner.activate_on_load || !path.spawner.spawned_lot) continue;
+        int wp_idx = 0;
         for (const auto& wp : path.waypoints) {
             geo.total_objects++;
             ObjInst inst;
             inst.lot = path.spawner.spawned_lot;
+            inst.path = path_idx;
+            inst.waypoint = wp_idx++;
+            inst.config = wp.config;
             inst.at.pos[0] = wp.position.x; inst.at.pos[1] = wp.position.y; inst.at.pos[2] = wp.position.z;
             inst.at.rot[0] = wp.rotation.x; inst.at.rot[1] = wp.rotation.y;
             inst.at.rot[2] = wp.rotation.z; inst.at.rot[3] = wp.rotation.w;
@@ -564,6 +605,7 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
     // Batch resolve LOTs
     std::vector<uint32_t> lot_list(unique_lots.begin(), unique_lots.end());
     auto asset_map = cdclient.resolve_lots(lot_list);
+    auto name_map = cdclient.lot_names(lot_list);
 
     int hkx_loaded = 0, prim_loaded = 0, skipped = 0;
     int not_loaded = 0, runtime = 0;
@@ -583,11 +625,43 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         auto it = asset_map.find(inst.lot);
         const LotAsset* asset = it == asset_map.end() ? nullptr : &it->second;
 
+        // Record it, whatever the build does with it.
+        const int placed_idx = static_cast<int>(geo.placed.size());
+        PlacedObject& po = geo.placed.emplace_back();
+        po.lot = inst.lot;
+        po.object_id = inst.object_id;
+        if (auto n = name_map.find(inst.lot); n != name_map.end()) { po.name = n->second.name; po.type = n->second.type; }
+        po.scene = inst.scene; po.path = inst.path; po.waypoint = inst.waypoint;
+        po.spawner_lot = inst.spawner_lot; po.node_type = inst.node_type;
+        std::copy(inst.at.pos, inst.at.pos + 3, po.pos);
+        std::copy(inst.at.rot, inst.at.rot + 4, po.rot);
+        po.scale = inst.at.scale;
+        po.config = inst.config;
+        po.add_to_navmesh = ldf.add_to_navmesh; po.navmesh_carver = ldf.navmesh_carver;
+        po.carver_only = ldf.carver_only; po.create_physics = ldf.create_physics;
+        po.marked_as_phantom = ldf.marked_as_phantom;
+        if (asset) {
+            po.physics_component = asset->physics_component_type;
+            po.physics_asset = !ldf.hkx_name.empty() ? ldf.hkx_name : asset->physics_asset;
+            po.destroyable = asset->destroyable;
+            po.moving_platform = asset->moving_platform;
+        } else if (!ldf.hkx_name.empty()) {
+            po.physics_asset = ldf.hkx_name;
+        }
+        if (ldf.has_primitive)
+            po.primitive = ldf.primitive_type == 1 ? "box" : (ldf.primitive_type == 2 || ldf.primitive_type == 3)
+                                                                 ? "cylinder" : "sphere";
+
         // Objects the server never has: the player, the zone control object
         // (made apart from the level), objects for the client alone and
         // objects whose feature is off at this version.
         if (inst.lot == kPlayerLot || (zone_control_lot && inst.lot == zone_control_lot) ||
             ldf.load_on_client_only || !passes_feature_gating(ldf, features)) {
+            po.outcome = PlacedOutcome::NotLoaded;
+            po.reason = inst.lot == kPlayerLot ? "the player object, never placed by the level"
+                      : inst.lot == zone_control_lot ? "the zone control object, made apart from the level"
+                      : ldf.load_on_client_only ? "loadOnClientOnly: the server never has it"
+                      : "its feature is gated off at 1.10.64";
             not_loaded++;
             continue;
         }
@@ -596,6 +670,9 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         // while they stand (unless SmashableDoesNotCutNavmesh), and moving
         // platforms move along their path.
         if (asset && ((asset->destroyable && !ldf.smashable_does_not_cut) || asset->moving_platform)) {
+            po.outcome = PlacedOutcome::Runtime;
+            po.reason = asset->moving_platform ? "a moving platform: the server moves it along its path"
+                                               : "a smashable: the server cuts the mesh while it stands";
             geo.seeds.push_back({inst.at.pos[0], inst.at.pos[1], inst.at.pos[2]});
             runtime++;
             continue;
@@ -641,6 +718,15 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         }
         const std::string carve_reason = !carve ? "" : ldf.carver_only ? "carver_only" : "navmesh_carver";
         if (!geometry && !carve) {
+            po.outcome = PlacedOutcome::NoShape;
+            po.reason = !asset || type == 0 ? "no physics component"
+                      : type == 1 ? "ControllablePhysics, which sends nothing to the navmesh"
+                      : !hkx_shape && !primitive ? "its physics is no HKX shape or primitive"
+                      : type == 3 && !created ? (ldf.create_null_physics ? "CreateNULLPhysics is set"
+                                                 : !ldf.create_physics ? "create_physics is 0"
+                                                 : "its physics asset is NO_PHYSICS")
+                      : type == 3 ? "add_to_navmesh is 0"
+                      : "a phantom that is no carver (phantoms never add to the navmesh)";
             geo.seeds.push_back({inst.at.pos[0], inst.at.pos[1], inst.at.pos[2]});
             skipped++;
             continue;
@@ -656,7 +742,16 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
             obj = load_hkx_collision(hkx_file, inst.at);
             if (!obj.triangles.empty()) { geo.hkx_tris += static_cast<int>(obj.triangles.size()); hkx_loaded++; }
         }
-        if (obj.triangles.empty()) { skipped++; continue; }
+        if (obj.triangles.empty()) {
+            po.outcome = PlacedOutcome::NoFile;
+            po.reason = primitive ? "its primitive shape has no size" : "its collision file is missing or empty";
+            skipped++;
+            continue;
+        }
+        po.outcome = geometry && carve ? PlacedOutcome::Both : geometry ? PlacedOutcome::Geometry : PlacedOutcome::Carve;
+        po.reason = carve ? (ldf.carver_only ? "carver_only is set" : "navmesh_carver is set")
+                          : "solid physics (SimplePhysics) with add_to_navmesh";
+        obj.placed = placed_idx;
 
         obj.lot = inst.lot;
         obj.object_id = inst.object_id;

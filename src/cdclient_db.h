@@ -46,6 +46,12 @@ struct LotAsset {
     bool rebuild = false;         // RebuildComponent (48): a quickbuild
 };
 
+// A LOT's entry in the Objects table.
+struct LotName {
+    std::string name;            // Objects.name
+    std::string type;            // Objects.type
+};
+
 // A FeatureGating row's version: major, current, minor.
 struct FeatureVersion {
     int major = 0, current = 0, minor = 0;
@@ -77,6 +83,9 @@ public:
     // Batch resolve — more efficient for many LOTs.
     // Returns a map from LOT → LotAsset (only LOTs with at least one asset).
     std::unordered_map<uint32_t, LotAsset> resolve_lots(const std::vector<uint32_t>& lots) const;
+
+    // Objects.name and Objects.type of each LOT found.
+    std::unordered_map<uint32_t, LotName> lot_names(const std::vector<uint32_t>& lots) const;
 
     // Every LOT with a SimplePhysics, PhantomPhysics or RigidBodyPhantom
     // component (the first of those, in that order), with its physics asset.

@@ -9,6 +9,7 @@
 #include <DetourNavMeshQuery.h>
 
 #include "editor_help.h"
+#include "object_browser.h"
 #include "file_browser.h"
 
 #include <QMenuBar>
@@ -30,6 +31,7 @@
 #include <QElapsedTimer>
 #include <QPointer>
 #include <QGridLayout>
+#include <QTime>
 #include <QFileInfo>
 #include <QStyle>
 #include <QToolBar>
@@ -38,6 +40,7 @@
 #include <QEvent>
 #include <QPalette>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <cmath>
@@ -234,6 +237,7 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
     addDockWidget(Qt::RightDockWidgetArea, paramDock);
 
     auto* objDock = new QDockWidget("Objects", this);
+    objectsDock_ = objDock;
     objDock->setObjectName("objectsDock");
     objDock->setWidget(createObjectsPanel());
     objDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
@@ -242,7 +246,7 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
     tabifyDockWidget(startDock, paramDock);
     tabifyDockWidget(paramDock, objDock);
     startDock->raise();
-    resizeDocks({startDock}, {380}, Qt::Horizontal);
+    resizeDocks({startDock}, {440}, Qt::Horizontal);
 
     // ---- Console dock (bottom) ----
 
@@ -534,8 +538,15 @@ void EditorWindow::updateSteps() {
         : QString());
     if (loading) zoneStatusLabel_->setText(QString("Loading zone %1...").arg(loadingZoneId_));
     else if (!geometry_.objects.empty())
-        zoneStatusLabel_->setText(QString("<b>Zone %1</b> loaded: %2 objects.").arg(currentZoneId_)
-                                  .arg(geometry_.objects.size()));
+        zoneStatusLabel_->setText(QString("<b>Zone %1</b> loaded: %2 objects placed in %3 scenes; <b>%4</b> go into "
+                                          "the navmesh. See the <b>Objects</b> tab.")
+                                  .arg(currentZoneId_).arg(geometry_.placed.size()).arg(geometry_.scenes.size())
+                                  .arg(std::count_if(geometry_.placed.begin(), geometry_.placed.end(),
+                                                     [](const navmesh::PlacedObject& po) {
+                                                         return po.outcome == navmesh::PlacedOutcome::Geometry ||
+                                                                po.outcome == navmesh::PlacedOutcome::Carve ||
+                                                                po.outcome == navmesh::PlacedOutcome::Both;
+                                                     })));
     else zoneStatusLabel_->clear();
     if (building) buildStatusLabel_->setText("Building... the window stays usable.");
     generateAct_->setEnabled(!loading && !building && !geometry_.objects.empty());
@@ -758,63 +769,16 @@ QWidget* EditorWindow::createSettingsPanel() {
 // ---------------------------------------------------------------------------
 
 QWidget* EditorWindow::createObjectsPanel() {
-    auto* objPanel = new QWidget;
-    auto* objLayout = new QVBoxLayout(objPanel);
-    objLayout->setContentsMargins(4, 4, 4, 4);
-
-    auto* objIntro = caption("Every object in the zone and its <b>role</b>: what the build does with it. "
-                             "Select one here or by clicking it in the view, then set its role below. "
-                             "<b>*</b> marks objects you changed. "
-                             "<a href='roles'>What do the roles mean?</a>");
-    connect(objIntro, &QLabel::linkActivated, this, &EditorWindow::showHelp);
-    objLayout->addWidget(objIntro);
-
-    objectFilter_ = new QLineEdit;
-    objectFilter_->setPlaceholderText("Filter by name, LOT or role...");
-    objectFilter_->setClearButtonEnabled(true);
-    connect(objectFilter_, &QLineEdit::textChanged, this, &EditorWindow::applyObjectFilter);
-    objLayout->addWidget(objectFilter_);
-
-    objectList_ = new QListWidget;
-    objectList_->setSelectionMode(QAbstractItemView::SingleSelection);
-    objectList_->setAlternatingRowColors(true);
-    objLayout->addWidget(objectList_, 1);
-
-    auto* roleLabel = new QLabel("<b>Role of the selected object:</b>");
-    objLayout->addWidget(roleLabel);
-    auto* roleRow = new QGridLayout;
-    const std::pair<navmesh::ObjectRole, const char*> roles[] = {
-        {navmesh::ObjectRole::Auto, "Use the game's own choice for this object."},
-        {navmesh::ObjectRole::Geometry, "Solid: can be walked on, and blocks walking through it."},
-        {navmesh::ObjectRole::Carve, "Not walkable: the area it covers is cut out of the mesh, with the radius kept clear around it."},
-        {navmesh::ObjectRole::Both, "Solid geometry, and carved as well."},
-        {navmesh::ObjectRole::Ignore, "Left out of the build, as if it was not there."},
-    };
-    int i = 0;
-    for (auto [role, text] : roles) {
-        auto* b = new QPushButton(QString(navmesh::role_name(role)));
-        explain(b, QString("Role: %1").arg(navmesh::role_name(role)), text);
-        connect(b, &QPushButton::clicked, [this, role]() {
-            int idx = glWidget_->selectedIndex();
-            if (idx >= 0) setRole(idx, role);
-            else log("Select an object first (click it in the view or in the list).");
-        });
-        roleRow->addWidget(b, i / 3, i % 3);
-        ++i;
-    }
-    objLayout->addLayout(roleRow);
-
-    connect(objectList_, &QListWidget::currentRowChanged, this, &EditorWindow::onObjectListClicked);
-    return objPanel;
-}
-
-void EditorWindow::applyObjectFilter() {
-    if (!objectList_ || !objectFilter_) return;
-    const QString f = objectFilter_->text().trimmed();
-    for (int i = 0; i < objectList_->count(); ++i) {
-        auto* item = objectList_->item(i);
-        item->setHidden(!f.isEmpty() && !item->text().contains(f, Qt::CaseInsensitive));
-    }
+    objectBrowser_ = new ObjectBrowser;
+    connect(objectBrowser_, &ObjectBrowser::geometrySelected, this, &EditorWindow::onObjectListClicked);
+    connect(objectBrowser_, &ObjectBrowser::flyToGeometry, [this](int g) {
+        glWidget_->setSelectedIndex(g);
+        glWidget_->fitToMesh(g);
+    });
+    connect(objectBrowser_, &ObjectBrowser::focusRequested, this, &EditorWindow::flyTo);
+    connect(objectBrowser_, &ObjectBrowser::roleChosen, this, &EditorWindow::setRole);
+    connect(objectBrowser_, &ObjectBrowser::helpRequested, this, &EditorWindow::showHelp);
+    return objectBrowser_;
 }
 
 navmesh::BuildConfig EditorWindow::currentConfig() const {
@@ -1032,7 +996,7 @@ void EditorWindow::finishLoad(uint32_t zone_id, std::shared_ptr<navmesh::ZoneGeo
         .arg(zone_id).arg(seconds, 0, 'f', 1).arg(geometry_.objects.size())
         .arg(geometry_.terrain_tris).arg(geometry_.hkx_tris)
         .arg(geometry_.nif_tris).arg(geometry_.prim_tris);
-    log(msg);
+    log(msg, LogKind::Ok);
     statusBar()->showMessage(msg, 10000);
     setWindowTitle(QString("Navmesh Editor — Zone %1").arg(zone_id));
 
@@ -1197,7 +1161,7 @@ void EditorWindow::finishBuild(dtNavMesh* mesh, double seconds, const QString& e
     const QString msg = QString("Generated in %1 s: %2 tiles, %3 polys, %4 m2 walkable, %5 islands")
         .arg(seconds, 0, 'f', 1).arg(sum.tiles).arg(sum.polys).arg(sum.area, 0, 'f', 0).arg(isl.size());
     statusBar()->showMessage(msg, 10000);
-    log(msg);
+    log(msg, LogKind::Ok);
     buildStatusLabel_->setText(QString("Built in %1 s: %2 tiles, %3 polygons, %4 m\u00B2 walkable in %5 separate "
                                        "areas.").arg(seconds, 0, 'f', 1).arg(sum.tiles).arg(sum.polys)
                                .arg(sum.area, 0, 'f', 0).arg(isl.size()));
@@ -1249,16 +1213,13 @@ void EditorWindow::onStatsChanged() {
 // Object list / selection / delete
 // ---------------------------------------------------------------------------
 
-QString EditorWindow::objectItemText(int i) const {
-    const auto& obj = geometry_.objects[i];
-    const char* role = obj.geometry && obj.carve ? "both" : obj.geometry ? "geometry" : obj.carve ? "carve" : "ignored";
-    const bool edited = navmesh::current_role(obj) != navmesh::ObjectRole::Auto;
-    const QString name = obj.label.empty() ? QString::fromStdString(obj.source + " " + obj.asset_path)
-                                           : QString::fromStdString(obj.label);
-    return QString("#%1  %2%3  %4  (%5 tris)")
-        .arg(i).arg(role).arg(edited ? "*" : "")
-        .arg(name)
-        .arg(obj.triangles.size());
+QString EditorWindow::objectName(int idx) const {
+    const auto& obj = geometry_.objects[idx];
+    if (obj.placed >= 0 && obj.placed < static_cast<int>(geometry_.placed.size())) {
+        const auto& po = geometry_.placed[obj.placed];
+        if (!po.name.empty()) return QString("%1 (LOT %2)").arg(QString::fromStdString(po.name)).arg(po.lot);
+    }
+    return QString::fromStdString(obj.label.empty() ? obj.source : obj.label);
 }
 
 void EditorWindow::setRole(int idx, navmesh::ObjectRole role) {
@@ -1266,61 +1227,46 @@ void EditorWindow::setRole(int idx, navmesh::ObjectRole role) {
     auto& obj = geometry_.objects[idx];
     navmesh::set_role(obj, role);
     glWidget_->setObjectRole(idx, obj);
-    if (idx < objectList_->count()) objectList_->item(idx)->setText(objectItemText(idx));
-    applyObjectFilter();
-    log(QString("[%1] %2 → %3").arg(idx).arg(QString::fromStdString(obj.label))
-        .arg(navmesh::role_name(role)));
+    objectBrowser_->refreshGeometry(idx);
+    log(QString("%1 → %2 (takes effect at the next Generate)").arg(objectName(idx)).arg(navmesh::role_name(role)));
 }
 
 void EditorWindow::populateObjectList() {
-    objectList_->clear();
-    for (size_t i = 0; i < geometry_.objects.size(); ++i)
-        objectList_->addItem(objectItemText(static_cast<int>(i)));
-
-    applyObjectFilter();
+    QString title = QString("Zone %1").arg(geometry_.zone_id);
+    for (const auto& z : zones_)
+        if (z.zone_id == geometry_.zone_id && !z.display_name.empty())
+            title = QString("%1 — %2").arg(z.zone_id).arg(QString::fromStdString(z.display_name));
+    objectBrowser_->setZone(geometry_.objects.empty() ? nullptr : &geometry_, title);
 }
 
 void EditorWindow::onObjectSelected(int index) {
-    // Sync GL widget selection → object list
-    if (index >= 0 && index < objectList_->count()) {
-        objectList_->setCurrentRow(index);
-        const auto& obj = geometry_.objects[index];
-        log(QString("Selected [%1] LOT %2 — %3 — %4 tris")
-            .arg(index).arg(obj.lot)
-            .arg(QString::fromStdString(obj.label.empty() ? obj.source : obj.label))
-            .arg(obj.triangles.size()));
-    } else {
-        objectList_->clearSelection();
-    }
+    // View selection -> tree
+    objectBrowser_->selectGeometry(index);
+    if (index >= 0 && index < static_cast<int>(geometry_.objects.size()))
+        statusBar()->showMessage(QString("Selected %1: %2 triangles. Right-click it for its role; the Objects tab "
+                                         "has its details.").arg(objectName(index))
+                                     .arg(geometry_.objects[index].triangles.size()), 8000);
 }
 
 void EditorWindow::onObjectListClicked(int row) {
-    // Sync object list click → GL widget selection
+    // Tree selection -> view
     glWidget_->setSelectedIndex(row);
 }
 
-void EditorWindow::onDeleteSelected() {
-    int idx = glWidget_->selectedIndex();
-    if (idx < 0 || idx >= static_cast<int>(geometry_.objects.size())) {
-        log("No object selected to delete.");
-        return;
-    }
-
-    const auto& obj = geometry_.objects[idx];
-    log(QString("Deleted [%1] LOT %2 — %3")
-        .arg(idx).arg(obj.lot)
-        .arg(QString::fromStdString(obj.label.empty() ? obj.source : obj.label)));
-
-    // Remove from geometry and GL widget
-    geometry_.objects.erase(geometry_.objects.begin() + idx);
-    glWidget_->deleteSelected();
-    populateObjectList();
+void EditorWindow::flyTo(float x, float y, float z) {
+    const float r = 12.0f;
+    const float bmin[3] = {x - r, y - r, z - r}, bmax[3] = {x + r, y + r, z + r};
+    glWidget_->camera().frameBounds(bmin, bmax);
+    glWidget_->update();
 }
 
-void EditorWindow::log(const QString& msg) {
-    if (console_) {
-        console_->append(msg);
-    }
+void EditorWindow::log(const QString& msg, LogKind kind) {
+    if (!console_) return;
+    const QString color = kind == LogKind::Ok ? "#5c5" : kind == LogKind::Warn ? "#e93" : "";
+    QString body = msg.toHtmlEscaped().replace("\n", "<br>");
+    if (!color.isEmpty()) body = QString("<span style='color:%1'>%2</span>").arg(color, body);
+    console_->append(QString("<span style='color:#888'>%1</span>&nbsp; %2")
+                         .arg(QTime::currentTime().toString("HH:mm:ss"), body));
 }
 
 void EditorWindow::onContextMenu(int objectIndex, QPoint globalPos) {
@@ -1332,6 +1278,11 @@ void EditorWindow::onContextMenu(int objectIndex, QPoint globalPos) {
             .arg(obj.lot).arg(QString::fromStdString(obj.label)))->setEnabled(false);
         menu.addSeparator();
 
+        menu.addAction("Show Details", [this, objectIndex]() {
+            objectsDock_->show();
+            objectsDock_->raise();
+            objectBrowser_->selectGeometry(objectIndex);
+        });
         menu.addAction("Fit to Object", [this, objectIndex]() {
             glWidget_->fitToMesh(objectIndex);
         });
@@ -1515,7 +1466,7 @@ void EditorWindow::updatePath() {
     q->findNearestPoly(pathStart_, ext, &filter, &sref, s);
     q->findNearestPoly(pathEnd_, ext, &filter, &eref, e);
     if (!sref || !eref) {
-        log(QString("Path: %1 is not on the navmesh").arg(!sref ? "start" : "end"));
+        log(QString("Path: the %1 point is not on the navmesh").arg(!sref ? "start" : "end"), LogKind::Warn);
         dtFreeNavMeshQuery(q);
         return;
     }
@@ -1538,7 +1489,8 @@ void EditorWindow::updatePath() {
     }
     const bool reached = npolys > 0 && polys[npolys - 1] == eref;
     log(QString("Path: %1 polys, %2 corners, %3 m%4").arg(npolys).arg(nstraight).arg(len, 0, 'f', 1)
-        .arg(reached ? "" : " (end not reachable; partial path to the closest point)"));
+        .arg(reached ? "" : " (end not reachable; partial path to the closest point)"),
+        reached ? LogKind::Ok : LogKind::Warn);
     glWidget_->setPath(std::move(straight));
     dtFreeNavMeshQuery(q);
 }

@@ -25,6 +25,7 @@
 #include <QCheckBox>
 #include <QThread>
 #include <QFrame>
+#include <QDockWidget>
 #include <QLineEdit>
 #include <QList>
 
@@ -36,6 +37,7 @@ struct dtNavMesh;
 namespace navmesh_editor {
 
 class HelpDialog;
+class ObjectBrowser;
 
 class EditorWindow : public QMainWindow {
     Q_OBJECT
@@ -78,7 +80,6 @@ private slots:
     void onStatsChanged();
     void onObjectSelected(int index);
     void onObjectListClicked(int row);
-    void onDeleteSelected();
     void onContextMenu(int objectIndex, QPoint globalPos);
     void onSetCdclient();
     void onMatchShipped();
@@ -90,7 +91,7 @@ private slots:
     void onPathPoint(float x, float y, float z, bool isEnd);
     void showHelp(const QString& section);
     void clearPathTest();
-    void applyObjectFilter();
+    void flyTo(float x, float y, float z);
 
 private:
     void closeEvent(QCloseEvent* event) override;
@@ -109,7 +110,7 @@ private:
 
     // Give an object a role and refresh its colour and list entry.
     void setRole(int idx, navmesh::ObjectRole role);
-    QString objectItemText(int idx) const;
+    QString objectName(int idx) const;   // "name (LOT n)" for messages
     void updateGridLabel();
     // Re-run the path test on the current navmesh.
     void updatePath();
@@ -133,7 +134,9 @@ private:
     void populateObjectList();
 
     // Log a message to the console panel.
-    void log(const QString& msg);
+    // Kinds colour the line: info plain, ok green, warn orange.
+    enum class LogKind { Info, Ok, Warn };
+    void log(const QString& msg, LogKind kind = LogKind::Info);
 
     // Persist/restore settings via QSettings.
     void saveSettings();
@@ -180,7 +183,8 @@ private:
     QList<QWidget*> advancedWidgets_;
 
     // Objects tab
-    QLineEdit* objectFilter_ = nullptr;
+    ObjectBrowser* objectBrowser_ = nullptr;
+    QDockWidget* objectsDock_ = nullptr;
 
     // Viewport overlays and help window
     QLabel* viewHint_ = nullptr;
@@ -204,7 +208,6 @@ private:
     QPushButton* loadZoneBtn_ = nullptr;
 
     // Object list and console
-    QListWidget* objectList_ = nullptr;
     QTextEdit* console_ = nullptr;
     QAction* terrainToggle_ = nullptr;
 
