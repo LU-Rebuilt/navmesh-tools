@@ -53,13 +53,26 @@ and the client's path requests (`RequestPathToTarget`) carry only the two
 points and the agent's radius. Which agent a wall stops was the physics
 engine's job at run time, not the navmesh's.
 
+- **Which objects**: every object in the zone's LVL scenes, plus what the
+  spawners make: a spawner (LOT 176) makes its `spawntemplate` at its own
+  place with its own settings, and a LUZ spawner path that is active on load
+  makes its LOT at each waypoint with that waypoint's settings. Left out, as
+  the server never has them: LOT 1 and the zone control object
+  (`SceneLoader::ReadLvlObjectData` never queues LOT 1), objects with
+  `loadOnClientOnly`, and objects whose feature gating fails at 1.10.64
+  (`gatingOnFeature`, `gatingOffFeature`, `gatingEvents`, and the old
+  `gatingMajorReleaseID` 3 meaning "test", checked against the CDClient
+  FeatureGating table as `PassesFeatureGating` does; no events run). The LVL
+  node type plays no part: the client keeps it only as the object's type.
 - **Geometry**: the terrain, plus each placed object with SimplePhysics
   (component 3) and an HKX shape (no `primitiveModelType`, `pcShapeType` or
   `shapeType` 0), with `create_physics` set, a physics asset that is not
   `NO_PHYSICS`, `add_to_navmesh` set, and neither `navmesh_carver` nor
   `carver_only` (`LWOSimplePhysComponent::CreatePhysics`). The HKX is the
   level's `hkx_name`, else the CDClient `physics_asset`. ControllablePhysics
-  and user-built models (`physicsUserGen`) add nothing.
+  and user-built models (`physicsUserGen`) add nothing. `markedAsPhantom`
+  turns SimplePhysics into PhantomPhysics, and `CreateNULLPhysics` leaves
+  the object with no physics (`ObjectLoader2::CreateSimplePhysicsComponent`).
 - **Primitives**: objects placed with `primitiveModelType` (the level
   editor's PrimitiveModel objects, LOT 10042 solid and 14505 phantom) follow
   the same flags, with the shape the client's physics builds for them:
@@ -74,10 +87,12 @@ engine's job at run time, not the navmesh's.
   PhantomPhysics (40) or RigidBodyPhantom (20) object (HKX or primitive) with `navmesh_carver=1`
   or `carver_only=1` is removed before the walkable area is eroded by the
   agent radius, so agents keep that distance from it.
-- Not in the static mesh: destroyable objects also cut the live navmesh
-  while they stand, unless the level sets `SmashableDoesNotCutNavmesh`
-  (`LWODestroyableComponent::LoadConfigData`). That is a run-time cut for the
-  server to make.
+- Not in the static mesh: objects that change at run time. Destroyables
+  (component 7) cut the live navmesh while they stand, unless the level sets
+  `SmashableDoesNotCutNavmesh` (`LWODestroyableComponent::LoadConfigData`);
+  that is a run-time cut for the server to make, so they are left out of the
+  bake. Moving platforms (component 25) move along their path and are left
+  out too.
 - Each carver is carved as the convex hull of each connected piece of its
   shape, from its bottom (less the climb height) to its top.
 - **Cropping** to the play area: with `--like`, only the shipped mesh's tiles
@@ -99,36 +114,36 @@ one of them with `--like` gives:
 
 | Zone | Tiles (shipped / built) | Polys | Walkable m² | Footprint IoU | Build s |
 |---|---|---|---|---|---|
-| 1000 | 6280 / 6276 | 9515 / 15959 | 65478 / 128503 | 0.797 | 8 |
+| 1000 | 6280 / 6276 | 9515 / 15959 | 65478 / 128503 | 0.797 | 7 |
 | 1001 | 6346 / 6334 | 8613 / 16624 | 61237 / 133707 | 0.791 | 7 |
-| 1100 | 9134 / 8998 | 19502 / 20541 | 759810 / 899453 | 0.761 | 9 |
+| 1100 | 9134 / 8998 | 19502 / 20597 | 759810 / 899960 | 0.762 | 10 |
 | 1101 | 2125 / 2101 | 7652 / 8817 | 389373 / 427775 | 0.765 | 4 |
-| 1102 | 343 / 181 | 1119 / 715 | 50115 / 19557 | 0.303 | 1 |
-| 1150 | 343 / 181 | 1119 / 715 | 50115 / 19557 | 0.303 | 1 |
+| 1102 | 343 / 181 | 1119 / 714 | 50115 / 19553 | 0.303 | 1 |
+| 1150 | 343 / 181 | 1119 / 714 | 50115 / 19553 | 0.303 | 1 |
 | 1151 | 206 / 204 | 671 / 748 | 28740 / 30318 | 0.797 | 1 |
 | 1152 | 1780 / 1771 | 4965 / 5350 | 378205 / 412188 | 0.812 | 3 |
-| 1200 | 8829 / 8829 | 23137 / 38249 | 766428 / 2142858 | 0.817 | 19 |
-| 1201 | 3831 / 3701 | 7080 / 8925 | 74591 / 110972 | 0.761 | 4 |
-| 1203 | 14773 / 14434 | 18380 / 17342 | 922973 / 907984 | 0.970 | 8 |
-| 1204 | 10132 / 9207 | 12432 / 14698 | 189519 / 214458 | 0.747 | 5 |
-| 1250 | 1254 / 1193 | 1815 / 1833 | 66878 / 65150 | 0.750 | 1 |
+| 1200 | 8829 / 8829 | 23137 / 38292 | 766428 / 2142776 | 0.817 | 18 |
+| 1201 | 3831 / 3701 | 7080 / 8926 | 74591 / 110972 | 0.761 | 4 |
+| 1203 | 14773 / 14434 | 18380 / 17342 | 922973 / 907984 | 0.970 | 7 |
+| 1204 | 10132 / 9207 | 12432 / 14700 | 189519 / 214478 | 0.747 | 4 |
+| 1250 | 1254 / 1193 | 1815 / 1832 | 66878 / 65135 | 0.750 | 1 |
 | 1251 | 714 / 646 | 1136 / 1076 | 31957 / 39107 | 0.702 | 1 |
-| 1260 | 13430 / 13430 | 16462 / 26451 | 1224051 / 1870160 | 0.960 | 13 |
-| 1300 | 15960 / 15601 | 33531 / 32313 | 951028 / 963372 | 0.754 | 14 |
-| 1350 | 1289 / 623 | 2186 / 1281 | 63561 / 27045 | 0.315 | 0 |
-| 1400 | 8169 / 8134 | 17045 / 25017 | 241169 / 497909 | 0.681 | 26 |
+| 1260 | 13430 / 13430 | 16462 / 26482 | 1224051 / 1869992 | 0.960 | 13 |
+| 1300 | 15960 / 15610 | 33531 / 33371 | 951028 / 972332 | 0.759 | 14 |
+| 1350 | 1289 / 623 | 2186 / 1281 | 63561 / 27032 | 0.315 | 0 |
+| 1400 | 8169 / 8134 | 17045 / 25014 | 241169 / 497988 | 0.681 | 27 |
 | 1402 | 807 / 807 | 1445 / 1556 | 57683 / 60815 | 0.953 | 2 |
 | 1403 | 1444 / 1444 | 4540 / 3941 | 1111337 / 1107074 | 0.994 | 7 |
-| 1450 | 1326 / 395 | 2248 / 1096 | 82298 / 16382 | 0.191 | 1 |
-| 1600 | 1075 / 1072 | 2201 / 2240 | 67854 / 67202 | 0.991 | 1 |
+| 1450 | 1326 / 395 | 2248 / 1098 | 82298 / 16363 | 0.190 | 1 |
+| 1600 | 1075 / 1075 | 2201 / 2238 | 67854 / 67544 | 0.997 | 1 |
 | 1601 | 2107 / 1887 | 4567 / 4515 | 81723 / 104698 | 0.554 | 3 |
-| 1602 | 2601 / 2601 | 3535 / 4534 | 157052 / 169507 | 0.871 | 8 |
-| 1603 | 3901 / 3893 | 5564 / 7240 | 227457 / 266265 | 0.853 | 6 |
-| 1604 | 4700 / 4244 | 12553 / 11253 | 266905 / 266987 | 0.781 | 6 |
-| 1700 | 1228 / 1227 | 2107 / 2098 | 64817 / 64922 | 0.994 | 2 |
-| 1800 | 11235 / 11030 | 27710 / 26933 | 1038931 / 1192368 | 0.788 | 17 |
-| 1900 | 10032 / 10029 | 24107 / 26051 | 811131 / 903502 | 0.979 | 20 |
-| 2000 | 484 / 411 | 26536 / 30036 | 6694872 / 5557207 | 0.780 | 33 |
+| 1602 | 2601 / 2601 | 3535 / 4546 | 157052 / 169445 | 0.871 | 8 |
+| 1603 | 3901 / 3893 | 5564 / 7238 | 227457 / 266264 | 0.853 | 6 |
+| 1604 | 4700 / 4246 | 12553 / 11295 | 266905 / 267764 | 0.782 | 6 |
+| 1700 | 1228 / 1227 | 2107 / 2100 | 64817 / 64798 | 0.996 | 2 |
+| 1800 | 11235 / 11030 | 27710 / 26933 | 1038931 / 1192368 | 0.788 | 18 |
+| 1900 | 10032 / 10029 | 24107 / 26052 | 811131 / 903763 | 0.979 | 22 |
+| 2000 | 484 / 411 | 26536 / 30226 | 6694872 / 5556275 | 0.780 | 35 |
 | 2001 | 1849 / 1800 | 2775 / 2804 | 164138 / 175599 | 0.926 | 1 |
 
 IoU is the share of 0.5 m cells walkable in either mesh that are walkable in

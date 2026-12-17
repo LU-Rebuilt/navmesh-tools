@@ -203,6 +203,25 @@ struct ObjectLdfSettings {
     int32_t shape_type = 0;
     bool physics_user_gen = false; // physicsUserGen: the HKX of a user-built model
     std::string hkx_name;          // hkx_name: replaces PhysicsComponent.physics_asset
+    // markedAsPhantom: ObjectLoader2::CreateSimplePhysicsComponent (0x0104df26)
+    // makes a PhantomPhysics component in place of the SimplePhysics one.
+    bool marked_as_phantom = false;
+    // CreateNULLPhysics: the same function sets hkx_name to NO_PHYSICS.
+    bool create_null_physics = false;
+    // loadOnClientOnly: an object for the client alone (LWOGameObject::
+    // LoadConfigData 0x00f86faa); the server, which answers path requests,
+    // never loads it.
+    bool load_on_client_only = false;
+    // SmashableDoesNotCutNavmesh (LWODestroyableComponent::LoadConfigData
+    // 0x00c44cb0): a smashable that leaves the navmesh alone.
+    bool smashable_does_not_cut = false;
+    // spawntemplate: the LOT a spawner (LOT 176) makes at its own place.
+    uint32_t spawn_template = 0;
+    // Feature gating (LWOResMgr2Interface::PassesFeatureGating 0x01038f20).
+    std::string gating_on, gating_off, gating_events;
+    bool has_gating_events = false, gating_events_on = false;
+    bool has_gating_legacy = false;
+    int32_t gating_major_release = -1;
 };
 
 // A config flag is set when its value parses as a non-zero integer (or reads
@@ -211,11 +230,7 @@ static bool ldf_true(const std::string& v) {
     return v == "true" || std::atoi(v.c_str()) != 0;
 }
 
-static ObjectLdfSettings parse_ldf_settings(const lu::assets::LvlObject& obj) {
-    ObjectLdfSettings s;
-    for (const auto& entry : obj.config) {
-        const auto& k = entry.key;
-        const auto& v = entry.raw_value;
+static void apply_ldf_setting(ObjectLdfSettings& s, const std::string& k, const std::string& v) {
         if (k == "create_physics") s.create_physics = ldf_true(v);
         else if (k == "add_to_navmesh") s.add_to_navmesh = ldf_true(v);
         else if (k == "navmesh_carver") s.navmesh_carver = ldf_true(v);
@@ -227,7 +242,31 @@ static ObjectLdfSettings parse_ldf_settings(const lu::assets::LvlObject& obj) {
         else if (k == "shapeType") { s.has_shape_type = true; s.shape_type = std::atoi(v.c_str()); }
         else if (k == "physicsUserGen") s.physics_user_gen = ldf_true(v);
         else if (k == "hkx_name") s.hkx_name = v;
-    }
+        else if (k == "markedAsPhantom") s.marked_as_phantom = ldf_true(v);
+        else if (k == "CreateNULLPhysics") s.create_null_physics = ldf_true(v);
+        else if (k == "loadOnClientOnly") s.load_on_client_only = ldf_true(v);
+        else if (k == "SmashableDoesNotCutNavmesh") s.smashable_does_not_cut = ldf_true(v);
+        else if (k == "spawntemplate") s.spawn_template = static_cast<uint32_t>(std::atoi(v.c_str()));
+        else if (k == "gatingOnFeature") s.gating_on = v;
+        else if (k == "gatingOffFeature") s.gating_off = v;
+        else if (k == "gatingEvents") { s.gating_events = v; s.has_gating_events = true; }
+        else if (k == "gatingEventsOn") s.gating_events_on = ldf_true(v);
+        else if (k == "gatingMajorReleaseID") { s.has_gating_legacy = true; s.gating_major_release = std::atoi(v.c_str()); }
+        else if (k == "gatingValidInternal" || k == "gatingGameReleaseID" || k == "gatingHolidayEventID")
+            s.has_gating_legacy = true;
+}
+
+// An LVL object's settings.
+static ObjectLdfSettings parse_ldf_settings(const lu::assets::LvlObject& obj) {
+    ObjectLdfSettings s;
+    for (const auto& entry : obj.config) apply_ldf_setting(s, entry.key, entry.raw_value);
+    return s;
+}
+
+// A LUZ spawner waypoint's settings (key, value pairs).
+static ObjectLdfSettings parse_ldf_settings(const lu::assets::LdfConfig& config) {
+    ObjectLdfSettings s;
+    for (const auto& [k, v] : config) apply_ldf_setting(s, k, v);
     return s;
 }
 
@@ -271,15 +310,43 @@ static ObjectGeo make_primitive(uint32_t lot, const ObjectLdfSettings& ldf, cons
     return obj;
 }
 
-static bool node_type_can_contribute(lu::assets::LvlNodeType stored) {
-    using NT = lu::assets::LvlNodeType;
-    switch (lu::assets::lvl_client_node_type(stored)) {
-        case NT::EnvironmentObj: case NT::Building: case NT::Rebuilder:
-        case NT::Bouncer: case NT::Exhibit: case NT::Springpad:
-            return true;
-        default:
-            return false;
+// The game version the navmesh is built for: a feature is on when its
+// FeatureGating version is at or below it.
+constexpr FeatureVersion kGameVersion{1, 10, 64};
+
+constexpr uint32_t kPlayerLot = 1;    // never queued (SceneLoader::ReadLvlObjectData 0x0103ba20)
+constexpr uint32_t kSpawnerLot = 176; // spawner: makes spawntemplate at its place
+
+// Whether an object's gating keys let it load, as
+// LWOResMgr2Interface::PassesFeatureGating (0x01038f20) decides. No server
+// events are running, so a gatingEvents list matches nothing.
+static bool passes_feature_gating(const ObjectLdfSettings& s,
+                                  const std::unordered_map<std::string, FeatureVersion>& features) {
+    std::string on = s.gating_on;
+    const std::string& off = s.gating_off;
+    // Old level files: gatingMajorReleaseID 3 without events means "test".
+    if (s.has_gating_legacy && s.gating_major_release == 3 && !s.has_gating_events) on = "test";
+    auto version = [&](const std::string& name) -> const FeatureVersion* {
+        auto it = features.find(name);
+        return it == features.end() ? nullptr : &it->second;
+    };
+    auto enabled = [&](const std::string& name) {
+        const FeatureVersion* v = version(name);
+        return v && *v <= kGameVersion;
+    };
+    bool pass = true;
+    if (!on.empty() && !off.empty()) {
+        const FeatureVersion *von = version(on), *voff = version(off);
+        if (!von || !voff || *von == *voff) pass = false;
+        else if (*von < *voff) pass = enabled(on) && !enabled(off); // came, then went
+        else pass = enabled(on);                                    // went, then came back
+    } else if (!off.empty()) {
+        pass = !enabled(off);
+    } else if (!on.empty()) {
+        pass = enabled(on);
     }
+    if (!pass) return false;
+    return s.gating_events.empty() || !s.gating_events_on;
 }
 
 // ---------------------------------------------------------------------------
@@ -427,7 +494,6 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         uint32_t lot;
         uint64_t object_id = 0;
         Placement at;
-        bool node_ok;
         ObjectLdfSettings ldf;
     };
     std::vector<ObjInst> instances;
@@ -456,13 +522,35 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
                 inst.at.rot[0] = obj.rotation.x; inst.at.rot[1] = obj.rotation.y;
                 inst.at.rot[2] = obj.rotation.z; inst.at.rot[3] = obj.rotation.w;
                 inst.at.scale = obj.scale;
-                inst.node_ok = node_type_can_contribute(obj.node_type);
                 inst.ldf = parse_ldf_settings(obj);
+                // A spawner makes its template at its own place, with its own
+                // settings.
+                if (obj.lot == kSpawnerLot && inst.ldf.spawn_template) inst.lot = inst.ldf.spawn_template;
+                unique_lots.insert(inst.lot);
                 instances.push_back(std::move(inst));
-                unique_lots.insert(obj.lot);
             }
         } catch (const std::exception& e) {
             std::cerr << "  Warning: LVL parse error " << scene.filename << ": " << e.what() << "\n";
+        }
+    }
+
+    // Spawner paths in the LUZ: a spawner that is active on load makes its LOT
+    // at each waypoint, with that waypoint's settings.
+    for (const auto& path : luz.paths) {
+        if (path.path_type != lu::assets::LuzPathType::Spawner || !path.spawner.activate_on_load ||
+            !path.spawner.spawned_lot)
+            continue;
+        for (const auto& wp : path.waypoints) {
+            geo.total_objects++;
+            ObjInst inst;
+            inst.lot = path.spawner.spawned_lot;
+            inst.at.pos[0] = wp.position.x; inst.at.pos[1] = wp.position.y; inst.at.pos[2] = wp.position.z;
+            inst.at.rot[0] = wp.rotation.x; inst.at.rot[1] = wp.rotation.y;
+            inst.at.rot[2] = wp.rotation.z; inst.at.rot[3] = wp.rotation.w;
+            inst.at.scale = 1.0f;
+            inst.ldf = parse_ldf_settings(wp.config);
+            unique_lots.insert(inst.lot);
+            instances.push_back(std::move(inst));
         }
     }
 
@@ -471,6 +559,11 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
     auto asset_map = cdclient.resolve_lots(lot_list);
 
     int hkx_loaded = 0, prim_loaded = 0, skipped = 0;
+    int not_loaded = 0, runtime = 0;
+    const auto features = cdclient.feature_versions();
+    uint32_t zone_control_lot = 0;
+    for (const auto& z : cdclient.get_zones())
+        if (z.zone_id == zone_id) zone_control_lot = z.zone_control_lot;
 
     // The HKX the client loads: the level's hkx_name, else the CDClient
     // physics_asset, under physics/.
@@ -486,6 +579,24 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         const auto& ldf = inst.ldf;
         auto it = asset_map.find(inst.lot);
         const LotAsset* asset = it == asset_map.end() ? nullptr : &it->second;
+
+        // Objects the server never has: the player, the zone control object
+        // (made apart from the level), objects for the client alone and
+        // objects whose feature is off at this version.
+        if (inst.lot == kPlayerLot || (zone_control_lot && inst.lot == zone_control_lot) ||
+            ldf.load_on_client_only || !passes_feature_gating(ldf, features)) {
+            not_loaded++;
+            continue;
+        }
+        // Objects that change at runtime, which the server applies to the
+        // navmesh as they happen rather than baking in: smashables cut it
+        // while they stand (unless SmashableDoesNotCutNavmesh), and moving
+        // platforms move along their path.
+        if (asset && ((asset->destroyable && !ldf.smashable_does_not_cut) || asset->moving_platform)) {
+            geo.seeds.push_back({inst.at.pos[0], inst.at.pos[1], inst.at.pos[2]});
+            runtime++;
+            continue;
+        }
 
         // What the client's physics components send with their HKX load
         // (ResMgr2LoadHKX), which is what goes into the navmesh. Collision groups
@@ -505,14 +616,19 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         //    and are taken the same way, with the shape the client builds for
         //    them (make_primitive).
         //  - ControllablePhysics sends nothing.
-        const int type = asset ? asset->physics_component_type : 0;
+        //  - markedAsPhantom swaps SimplePhysics for PhantomPhysics, and
+        //    CreateNULLPhysics leaves the object without physics
+        //    (ObjectLoader2::CreateSimplePhysicsComponent 0x0104df26).
+        int type = asset ? asset->physics_component_type : 0;
+        if (type == 3 && ldf.marked_as_phantom) type = 40;
         const int shape = ldf.has_shape_type && type == 3 ? ldf.shape_type : (asset ? asset->pc_shape_type : -1);
         const bool hkx_shape = asset && !ldf.has_primitive && !ldf.physics_user_gen && shape == 0;
         const bool primitive = asset && ldf.has_primitive;
-        const bool created = ldf.create_physics && asset && asset->physics_asset != "NO_PHYSICS";
+        const bool created = ldf.create_physics && !ldf.create_null_physics && asset &&
+                             asset->physics_asset != "NO_PHYSICS";
         const bool carver = ldf.navmesh_carver || ldf.carver_only;
         bool geometry = false, carve = false;
-        if (inst.node_ok && (hkx_shape || primitive)) {
+        if (hkx_shape || primitive) {
             if (type == 3 && created) {
                 geometry = ldf.add_to_navmesh && !carver;
                 carve = carver;
@@ -584,7 +700,9 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
               << "  " << geo.terrain_tris << " terrain + " << geo.hkx_tris << " HKX + " << geo.prim_tris
               << " primitive triangles\n"
               << "  " << hkx_loaded << " HKX, " << prim_loaded << " primitive, " << geo.carvers << " carvers, "
-              << skipped << " skipped\n";
+              << skipped << " skipped\n"
+              << "  " << not_loaded << " not loaded by the server, " << runtime
+              << " applied at runtime (smashables, moving platforms)\n";
 
     return geo;
 }

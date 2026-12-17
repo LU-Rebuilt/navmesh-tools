@@ -129,12 +129,13 @@ std::vector<ZoneInfo> CdClientDb::get_zones() const {
 
     std::vector<ZoneInfo> zones;
     auto stmt = prepare(db_.get(),
-        "SELECT zoneID, zoneName FROM ZoneTable ORDER BY zoneID");
+        "SELECT zoneID, zoneName, zoneControlTemplate FROM ZoneTable ORDER BY zoneID");
 
     while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
         ZoneInfo z;
         z.zone_id = static_cast<uint32_t>(sqlite3_column_int(stmt.get(), 0));
         z.zone_name = col_text(stmt.get(), 1);
+        z.zone_control_lot = static_cast<uint32_t>(sqlite3_column_int(stmt.get(), 2));
         zones.push_back(std::move(z));
     }
 
@@ -210,9 +211,22 @@ std::unordered_map<uint32_t, LotAsset> CdClientDb::resolve_lots(
         "WHERE cr.id = ? AND cr.component_type = 2 "
         "LIMIT 1");
 
+    auto comp_stmt = prepare(db_.get(),
+        "SELECT component_type FROM ComponentsRegistry WHERE id = ? AND component_type IN (7, 25, 48)");
+
     for (uint32_t lot : unique_lots) {
         LotAsset asset;
         asset.lot = lot;
+
+        sqlite3_reset(comp_stmt.get());
+        sqlite3_bind_int(comp_stmt.get(), 1, static_cast<int>(lot));
+        while (sqlite3_step(comp_stmt.get()) == SQLITE_ROW) {
+            switch (sqlite3_column_int(comp_stmt.get(), 0)) {
+                case 7: asset.destroyable = true; break;
+                case 25: asset.moving_platform = true; break;
+                case 48: asset.rebuild = true; break;
+            }
+        }
 
         sqlite3_reset(phys_stmt.get());
         sqlite3_bind_int(phys_stmt.get(), 1, static_cast<int>(lot));
@@ -231,12 +245,23 @@ std::unordered_map<uint32_t, LotAsset> CdClientDb::resolve_lots(
             asset.render_asset = col_text(render_stmt.get(), 0);
         }
 
-        if (!asset.physics_asset.empty() || !asset.render_asset.empty() || asset.physics_component_type) {
+        if (!asset.physics_asset.empty() || !asset.render_asset.empty() || asset.physics_component_type ||
+            asset.destroyable || asset.moving_platform || asset.rebuild) {
             results[lot] = std::move(asset);
         }
     }
 
     return results;
+}
+
+std::unordered_map<std::string, FeatureVersion> CdClientDb::feature_versions() const {
+    std::unordered_map<std::string, FeatureVersion> out;
+    if (!db_) return out;
+    auto stmt = prepare(db_.get(), "SELECT featureName, major, current, minor FROM FeatureGating");
+    while (sqlite3_step(stmt.get()) == SQLITE_ROW)
+        out[col_text(stmt.get(), 0)] = {sqlite3_column_int(stmt.get(), 1), sqlite3_column_int(stmt.get(), 2),
+                                        sqlite3_column_int(stmt.get(), 3)};
+    return out;
 }
 
 } // namespace navmesh

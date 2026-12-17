@@ -9,6 +9,7 @@
 // Asset paths returned are relative to the client res/ directory.
 // Use fdb_converter to convert cdclient.fdb to SQLite if needed.
 
+#include <compare>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -23,6 +24,7 @@ namespace navmesh {
 struct ZoneInfo {
     uint32_t zone_id = 0;
     std::string zone_name;
+    uint32_t zone_control_lot = 0; // ZoneTable.zoneControlTemplate
 };
 
 // Resolved asset for a single LOT.
@@ -37,6 +39,16 @@ struct LotAsset {
     int pc_shape_type = 0;       // PhysicsComponent.pcShapeType: 0 = HKX, 1-3 primitives
     bool is_static = false;      // PhysicsComponent.static field
     int32_t collision_group = 0; // PhysicsComponent.collisionGroup
+    // Other components that decide what a placed object does to the navmesh.
+    bool destroyable = false;     // DestroyableComponent (7): a smashable, cut at runtime
+    bool moving_platform = false; // MovingPlatformComponent (25): moves along a path
+    bool rebuild = false;         // RebuildComponent (48): a quickbuild
+};
+
+// A FeatureGating row's version: major, current, minor.
+struct FeatureVersion {
+    int major = 0, current = 0, minor = 0;
+    auto operator<=>(const FeatureVersion&) const = default;
 };
 
 class CdClientDb {
@@ -64,6 +76,9 @@ public:
     // Batch resolve — more efficient for many LOTs.
     // Returns a map from LOT → LotAsset (only LOTs with at least one asset).
     std::unordered_map<uint32_t, LotAsset> resolve_lots(const std::vector<uint32_t>& lots) const;
+
+    // FeatureGating: each feature and the version it came in.
+    std::unordered_map<std::string, FeatureVersion> feature_versions() const;
 
     const std::filesystem::path& client_root() const { return client_root_; }
 
