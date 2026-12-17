@@ -19,9 +19,26 @@
 #include <QSurfaceFormat>
 
 #include <QStringList>
+#include <cstdio>
 #include <cstring>
 
+static const char* kUsage =
+    "usage: navmesh_editor [client_root [zone_id]] [--mset file.bin]\n"
+    "       [--cdclient db.sqlite] [--edits zone.json] [--like shipped.bin]\n"
+    "       [--build] [--screenshot out.png]\n";
+
 int main(int argc, char* argv[]) {
+    // Answer --help, and refuse unknown options, before any window opens.
+    for (int i = 1; i < argc; ++i) {
+        const char* a = argv[i];
+        if (!std::strcmp(a, "--help") || !std::strcmp(a, "-h")) { std::fputs(kUsage, stdout); return 0; }
+        static const char* known[] = {"--cdclient", "--like", "--edits", "--screenshot", "--build", "--mset"};
+        if (a[0] == '-' && a[1] == '-') {
+            bool ok = false;
+            for (const char* k : known) ok = ok || !std::strcmp(a, k);
+            if (!ok) { std::fprintf(stderr, "unknown option %s\n%s", a, kUsage); return 2; }
+        }
+    }
     // Request an OpenGL compatibility profile for legacy fixed-function pipeline
     QSurfaceFormat fmt;
     fmt.setDepthBufferSize(24);
