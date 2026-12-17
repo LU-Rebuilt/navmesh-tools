@@ -164,7 +164,7 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
             "</ul>"
             "<h3>Layers</h3>"
             "<ul>"
-            "<li><b style='color:#999'>Grey/brown</b> — Geometry (terrain, HKX collision, primitives)</li>"
+            "<li><b style='color:#999'>Grey/brown</b> — Geometry (terrain, HKX collision)</li>"
             "<li><b style='color:#e33'>Red</b> — Carvers (area removed from the mesh)</li>"
             "<li><b style='color:#e90'>Orange</b> — Geometry that is also carved</li>"
             "<li><b style='color:#666'>Faint</b> — Ignored objects</li>"
@@ -449,17 +449,6 @@ QWidget* EditorWindow::createParamPanel() {
     gridForm->addRow(cropCheck_);
     pruneCheck_ = new QCheckBox("Keep only what the spawn point and objects reach");
     gridForm->addRow(pruneCheck_);
-    areasCheck_ = new QCheckBox("Walker areas (players, enemies, pets)");
-    areasCheck_->setToolTip("A carve that stops only some of players, enemies and pets stays in the mesh, "
-                            "flagged for the classes it stops (yellow: players, red: enemies, blue: pets). "
-                            "Each class then needs its own query filter; off, the mesh works with "
-                            "Detour's default filter.");
-    gridForm->addRow(areasCheck_);
-    pathClass_ = new QComboBox;
-    pathClass_->addItems({"Any (default filter)", "Player", "Enemy", "Pet"});
-    pathClass_->setToolTip("The walker class the path test queries as (Shift+click start, Ctrl+click end)");
-    connect(pathClass_, &QComboBox::currentIndexChanged, this, [this] { updatePath(); });
-    gridForm->addRow("Path test as:", pathClass_);
     threadsSpin_ = new QSpinBox;
     threadsSpin_->setRange(0, 256);
     threadsSpin_->setSpecialValueText("all cores");
@@ -499,7 +488,6 @@ navmesh::BuildConfig EditorWindow::currentConfig() const {
     cfg.tile_mask = grid_.tile_mask;
     cfg.prune = pruneCheck_->isChecked();
     cfg.crop = cropCheck_->isChecked() && grid_.tile_mask.empty();
-    cfg.walker_areas = areasCheck_->isChecked();
     cfg.threads = threadsSpin_->value();
     return cfg;
 }
@@ -521,7 +509,6 @@ void EditorWindow::applyConfig(const navmesh::BuildConfig& cfg) {
     maxVertsPerPolySpin_->setValue(cfg.max_verts_per_poly);
     grid_ = cfg;
     pruneCheck_->setChecked(cfg.prune);
-    areasCheck_->setChecked(cfg.walker_areas);
     if (cfg.tile_mask.empty()) cropCheck_->setChecked(cfg.crop);
     updateGridLabel();
 }
@@ -1100,9 +1087,6 @@ void EditorWindow::updatePath() {
     dtNavMeshQuery* q = dtAllocNavMeshQuery();
     if (!q || dtStatusFailed(q->init(navmesh_, 4096))) { dtFreeNavMeshQuery(q); return; }
     dtQueryFilter filter;
-    static const uint8_t classes[] = {0, navmesh::kWalkerPlayer, navmesh::kWalkerEnemy, navmesh::kWalkerPet};
-    const int cls = pathClass_ ? pathClass_->currentIndex() : 0;
-    if (cls > 0) filter.setExcludeFlags(navmesh::walker_filter_exclude(classes[cls]));
     const float ext[3] = {2.0f, 4.0f, 2.0f};
     dtPolyRef sref = 0, eref = 0;
     float s[3], e[3];

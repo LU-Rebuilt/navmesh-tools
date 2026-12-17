@@ -4,14 +4,12 @@
 #include "navmesh_gl_widget.h"
 #include "gl_helpers.h"
 #include "ray_pick.h"
-#include "recast_builder.h"
 #include "zone_edits.h"
 
 #include <DetourNavMesh.h>
 #include <QOpenGLFunctions>
-#include <algorithm>
 #include <cmath>
-#include <map>
+#include <algorithm>
 
 namespace navmesh_editor {
 
@@ -150,43 +148,6 @@ void NavmeshGLWidget::buildNavmeshMeshes(const dtNavMesh* mesh, std::vector<Rend
         {0.2f,0.7f,0.3f},{0.3f,0.6f,0.9f},{0.9f,0.6f,0.2f},{0.7f,0.3f,0.8f},
         {0.2f,0.8f,0.8f},{0.9f,0.9f,0.2f},{0.8f,0.3f,0.3f},{0.5f,0.8f,0.5f},
     };
-    // Walker-area polygons (flags beyond walk: classes they stop) are drawn in
-    // their own colour: red mixes in for enemies stopped, blue for pets,
-    // yellow for players.
-    std::map<uint16_t, RenderMesh> areaMeshes;
-    auto areaMesh = [&](uint16_t flags) -> RenderMesh& {
-        auto it = areaMeshes.find(flags);
-        if (it != areaMeshes.end()) return it->second;
-        RenderMesh& rm = areaMeshes[flags];
-        float r = 0, g = 0, b = 0, n = 0;
-        if (flags & navmesh::kNavFlagNoPlayer) { r += 1.0f; g += 0.9f; b += 0.1f; ++n; }
-        if (flags & navmesh::kNavFlagNoEnemy) { r += 1.0f; g += 0.15f; b += 0.15f; ++n; }
-        if (flags & navmesh::kNavFlagNoPet) { r += 0.2f; g += 0.4f; b += 1.0f; ++n; }
-        if (n == 0) n = 1;
-        rm.color[0] = r / n; rm.color[1] = g / n; rm.color[2] = b / n; rm.color[3] = 0.6f;
-        rm.wireColor[0] = 1; rm.wireColor[1] = 1; rm.wireColor[2] = 1;
-        return rm;
-    };
-    auto addPoly = [](RenderMesh& rm, const dtMeshTile* tile, int p) {
-        const dtMeshHeader* hdr = tile->header;
-        const dtPoly& poly = tile->polys[p];
-        if (hdr->detailMeshCount > 0 && tile->detailMeshes && tile->detailVerts && tile->detailTris) {
-            const dtPolyDetail& pd = tile->detailMeshes[p];
-            for (unsigned int t = 0; t < pd.triCount; ++t) {
-                const unsigned char* dtri = &tile->detailTris[(pd.triBase+t)*4];
-                uint32_t base = static_cast<uint32_t>(rm.vertices.size()/3);
-                for (int v = 0; v < 3; ++v) {
-                    const float* src = (dtri[v] < poly.vertCount) ? &tile->verts[poly.verts[dtri[v]]*3] : &tile->detailVerts[(pd.vertBase+dtri[v]-poly.vertCount)*3];
-                    rm.vertices.push_back(src[0]); rm.vertices.push_back(src[1]); rm.vertices.push_back(src[2]);
-                }
-                rm.indices.push_back(base); rm.indices.push_back(base+1); rm.indices.push_back(base+2);
-            }
-        } else {
-            uint32_t base = static_cast<uint32_t>(rm.vertices.size()/3);
-            for (int v = 0; v < poly.vertCount; ++v) { const float* tv = &tile->verts[poly.verts[v]*3]; rm.vertices.push_back(tv[0]); rm.vertices.push_back(tv[1]); rm.vertices.push_back(tv[2]); }
-            for (int v = 1; v < poly.vertCount-1; ++v) { rm.indices.push_back(base); rm.indices.push_back(base+v); rm.indices.push_back(base+v+1); }
-        }
-    };
     int tileIdx = 0;
     for (int i = 0; i < mesh->getMaxTiles(); ++i) {
         const dtMeshTile* tile = mesh->getTile(i);
@@ -197,17 +158,34 @@ void NavmeshGLWidget::buildNavmeshMeshes(const dtNavMesh* mesh, std::vector<Rend
         const float* col = palette[tileIdx % 8];
         rm.color[0]=col[0]; rm.color[1]=col[1]; rm.color[2]=col[2]; rm.color[3]=0.45f;
         rm.wireColor[0]=1; rm.wireColor[1]=1; rm.wireColor[2]=1;
-        for (int p = 0; p < hdr->polyCount; ++p) {
-            const dtPoly& poly = tile->polys[p];
-            if (poly.getType() == DT_POLYTYPE_OFFMESH_CONNECTION) continue;
-            const uint16_t stops = poly.flags & (navmesh::kNavFlagNoPlayer | navmesh::kNavFlagNoEnemy | navmesh::kNavFlagNoPet);
-            addPoly(stops && count ? areaMesh(stops) : rm, tile, p);
+
+        if (hdr->detailMeshCount > 0 && tile->detailMeshes && tile->detailVerts && tile->detailTris) {
+            for (int p = 0; p < hdr->polyCount; ++p) {
+                const dtPoly& poly = tile->polys[p];
+                if (poly.getType() == DT_POLYTYPE_OFFMESH_CONNECTION) continue;
+                const dtPolyDetail& pd = tile->detailMeshes[p];
+                for (unsigned int t = 0; t < pd.triCount; ++t) {
+                    const unsigned char* dtri = &tile->detailTris[(pd.triBase+t)*4];
+                    uint32_t base = static_cast<uint32_t>(rm.vertices.size()/3);
+                    for (int v = 0; v < 3; ++v) {
+                        const float* src = (dtri[v] < poly.vertCount) ? &tile->verts[poly.verts[dtri[v]]*3] : &tile->detailVerts[(pd.vertBase+dtri[v]-poly.vertCount)*3];
+                        rm.vertices.push_back(src[0]); rm.vertices.push_back(src[1]); rm.vertices.push_back(src[2]);
+                    }
+                    rm.indices.push_back(base); rm.indices.push_back(base+1); rm.indices.push_back(base+2);
+                }
+            }
+        } else {
+            for (int p = 0; p < hdr->polyCount; ++p) {
+                const dtPoly& poly = tile->polys[p];
+                if (poly.getType() == DT_POLYTYPE_OFFMESH_CONNECTION) continue;
+                uint32_t base = static_cast<uint32_t>(rm.vertices.size()/3);
+                for (int v = 0; v < poly.vertCount; ++v) { const float* tv = &tile->verts[poly.verts[v]*3]; rm.vertices.push_back(tv[0]); rm.vertices.push_back(tv[1]); rm.vertices.push_back(tv[2]); }
+                for (int v = 1; v < poly.vertCount-1; ++v) { rm.indices.push_back(base); rm.indices.push_back(base+v); rm.indices.push_back(base+v+1); }
+            }
         }
         if (!rm.indices.empty()) out.push_back(std::move(rm));
         tileIdx++;
     }
-    for (auto& [flags, rm] : areaMeshes)
-        if (!rm.indices.empty()) out.push_back(std::move(rm));
 }
 
 // ---------------------------------------------------------------------------

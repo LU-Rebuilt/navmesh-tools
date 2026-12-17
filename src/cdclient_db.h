@@ -31,9 +31,10 @@ struct LotAsset {
     std::string physics_asset;   // HKX path (empty if none)
     std::string render_asset;    // NIF path (empty if none)
     // ComponentsRegistry component_type of the physics component used:
-    // 3 = SimplePhysics (solid), 1 = ControllablePhysics, 40 = PhantomPhysics
-    // (a volume nothing collides with), 0 = none.
+    // 3 = SimplePhysics (solid), 40 = PhantomPhysics, 20 = RigidBodyPhantom,
+    // 1 = ControllablePhysics, 0 = none.
     int physics_component_type = 0;
+    int pc_shape_type = 0;       // PhysicsComponent.pcShapeType: 0 = HKX, 1-3 primitives
     bool is_static = false;      // PhysicsComponent.static field
     int32_t collision_group = 0; // PhysicsComponent.collisionGroup
 };

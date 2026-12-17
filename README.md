@@ -26,9 +26,8 @@ navmesh_cli inspect <file.bin>
 navmesh_cli build --client <client root> --cdclient <CDServer.sqlite> --zone <id>
                   [--like shipped.bin] [--threads N] [--cell S] [--tile N]
                   [--radius R] [--height H] [--climb C] [--slope deg] [--prune 0|1]
-                  [--crop 0|1] [--areas 0|1] [--edits zone.json] -o <out.bin>
+                  [--crop 0|1] [--edits zone.json] -o <out.bin>
 navmesh_cli compare <reference.bin> <new.bin> [--cell 0.5] [--image diff.ppm]
-navmesh_cli path <file.bin> <sx> <sy> <sz> <ex> <ey> <ez> [--as any|player|enemy|pet]
 ```
 
 `--like` takes the cell size, tile size, grid origin and extent, agent height,
@@ -39,8 +38,7 @@ their walkable footprint (on a 0.5 m XZ grid) they share; `--image` writes a
 top-down picture of it (grey both, red reference only, blue new only).
 `inspect` also lists the mesh's connected islands. `--prune 1` keeps only the
 parts of the mesh reachable from the zone's spawn point and placed objects (the
-shipped meshes are not pruned). `--areas 1` marks walker areas (below).
-`path` runs a Detour path query, as a walker class with `--as`.
+shipped meshes are not pruned).
 
 ## What goes into the mesh
 
@@ -48,56 +46,30 @@ One `.bin` per zone, shared by every agent size. It is built at a small radius
 (the tiles record the radius they were baked with), so larger enemies use the
 same mesh.
 
-- **Geometry**: the terrain, plus every placed object with solid collision
-  (PhysicsComponent type 1 or 3, from its HKX or primitive shape, placed with
-  its position, rotation and scale) whose collision group touches players or
-  enemies. Phantoms (type 40), trigger shapes, camera-only volumes (group 21),
-  objects with `add_to_navmesh=0`, `create_physics=0`, `no_physics`,
-  `ignore_collision` or `intangible`, and `carver_only` objects (which the client
-  never loads) are left out.
-- **Carved out**: the area under and inside these objects is removed before
-  the walkable area is eroded by the agent radius, so agents keep that distance
-  from them:
-  - objects with `navmesh_carver=1`, including `carver_only=1`;
-  - solid objects whose collision group stops enemies but not players, as
-    DarkflameServer's `dpMovementBlockers::BlockingFilter` decides it (for
-    example group 18, enemy blocking volumes). The group is the
-    PhysicsComponent `collisionGroup` or the object's `CollisionGroupID`
-    override, tested against the client's collision table
-    (`PeGameWorld::SetupCollisionFilter`, see `src/collision_filter.cpp`);
-  - invisible solid collision: `misc_phys_*` and other invisible blocking
-    boxes, and objects placed with `renderDisabled=1`. They are walls, not
-    floors. One the level gives a `surfaceType` (a walking
-    surface material, read by `LWOSimplePhysicsComponent::LoadConfigData`)
-    is an invisible floor instead, such as the ice under zone 1601, and is
-    walkable geometry.
-  - with walker areas, also solid objects that stop pets and nothing else.
+What goes in follows what the 1.10.64 client's physics components send
+with each HKX load (`ResMgr2LoadHKX`): an add-to-navmesh flag and a carver
+flag. Collision groups play no part. The navmesh is one mesh for every agent,
+and the client's path requests (`RequestPathToTarget`) carry only the two
+points and the agent's radius. Which agent a wall stops was the physics
+engine's job at run time, not the navmesh's.
+
+- **Geometry**: the terrain, plus each placed object with SimplePhysics
+  (component 3) and an HKX shape (no `primitiveModelType`, `pcShapeType` or
+  `shapeType` 0), with `create_physics` set, a physics asset that is not
+  `NO_PHYSICS`, `add_to_navmesh` set, and neither `navmesh_carver` nor
+  `carver_only` (`LWOSimplePhysComponent::CreatePhysics`). The HKX is the
+  level's `hkx_name`, else the CDClient `physics_asset`. ControllablePhysics,
+  primitive shapes and user-built models (`physicsUserGen`) add nothing.
+- **Carved out**: the area under and inside each HKX-shaped SimplePhysics,
+  PhantomPhysics (40) or RigidBodyPhantom (20) object with `navmesh_carver=1`
+  or `carver_only=1` is removed before the walkable area is eroded by the
+  agent radius, so agents keep that distance from it.
+- Not in the static mesh: destroyable objects also cut the live navmesh
+  while they stand, unless the level sets `SmashableDoesNotCutNavmesh`
+  (`LWODestroyableComponent::LoadConfigData`). That is a run-time cut for the
+  server to make.
 - Each carver is carved as the convex hull of each connected piece of its
   shape, from its bottom (less the climb height) to its top.
-- **Walker areas** (`--areas 1`, off by default): the collision table says
-  which of players (group 10), enemies (12) and pets (3, the collisionGroup
-  of every CDClient object with a PetComponent) each carve stops. A carve that
-  stops all three is removed as above. One that stops only some of them keeps
-  its area (grown by the agent radius), and the polygons there carry the
-  classes they stop:
-
-  | Polygon flag | Meaning |
-  |---|---|
-  | `0x01` | walkable (every polygon) |
-  | `0x02` | players stopped |
-  | `0x04` | enemies stopped |
-  | `0x08` | pets stopped |
-
-  The area id is 63 less the same bits (e.g. 59 for enemies and pets stopped
-  by an enemy blocking volume). Each class queries with
-  `dtQueryFilter::setExcludeFlags` of its flag (`walker_filter_exclude` in
-  `src/recast_builder.h`); in a `dtCrowd`, one filter per class with the
-  agent's `queryFilterType`. Detour's default filter passes every polygon, so
-  a server that does not set these filters must use a mesh built without
-  walker areas, where every carve that stops players or enemies is removed
-  and pet-only ones are left out.
-  Per the client table, enemies pass invisible walls in group 1 (which stop
-  only players), so with walker areas those walls stop only the player class.
 - **Cropping** to the play area: with `--like`, only the shipped mesh's tiles
   are built, which carries its hand cropping. Without a shipped mesh, each
   island of the mesh that runs out to the edge of the terrain with nothing
@@ -117,51 +89,53 @@ one of them with `--like` gives:
 
 | Zone | Tiles (shipped / built) | Polys | Walkable m² | Footprint IoU | Build s |
 |---|---|---|---|---|---|
-| 1000 | 6280 / 6271 | 9515 / 9607 | 65478 / 67372 | 0.978 | 5 |
-| 1001 | 6346 / 6128 | 8613 / 8276 | 61237 / 58942 | 0.955 | 5 |
-| 1100 | 9134 / 9011 | 19502 / 20567 | 759810 / 900380 | 0.762 | 11 |
-| 1101 | 2125 / 2101 | 7652 / 8528 | 389373 / 425765 | 0.771 | 4 |
+| 1000 | 6280 / 6276 | 9515 / 15959 | 65478 / 128503 | 0.797 | 9 |
+| 1001 | 6346 / 6334 | 8613 / 15797 | 61237 / 125559 | 0.800 | 9 |
+| 1100 | 9134 / 8998 | 19502 / 20541 | 759810 / 899453 | 0.761 | 12 |
+| 1101 | 2125 / 2101 | 7652 / 8817 | 389373 / 427775 | 0.765 | 5 |
 | 1102 | 343 / 181 | 1119 / 715 | 50115 / 19557 | 0.303 | 1 |
 | 1150 | 343 / 181 | 1119 / 715 | 50115 / 19557 | 0.303 | 1 |
 | 1151 | 206 / 204 | 671 / 748 | 28740 / 30318 | 0.797 | 1 |
-| 1152 | 1780 / 1771 | 4965 / 5350 | 378205 / 412188 | 0.812 | 3 |
-| 1200 | 8829 / 8829 | 23137 / 30907 | 766428 / 1708610 | 0.817 | 18 |
-| 1201 | 3831 / 3701 | 7080 / 8870 | 74591 / 110226 | 0.763 | 4 |
-| 1203 | 14773 / 14396 | 18380 / 17714 | 922973 / 915915 | 0.967 | 12 |
-| 1204 | 10132 / 8900 | 12432 / 13591 | 189519 / 199499 | 0.726 | 5 |
+| 1152 | 1780 / 1771 | 4965 / 5350 | 378205 / 412188 | 0.812 | 4 |
+| 1200 | 8829 / 8829 | 23137 / 38243 | 766428 / 2142887 | 0.817 | 23 |
+| 1201 | 3831 / 3701 | 7080 / 8925 | 74591 / 110972 | 0.761 | 5 |
+| 1203 | 14773 / 14434 | 18380 / 17342 | 922973 / 907984 | 0.970 | 10 |
+| 1204 | 10132 / 9216 | 12432 / 14591 | 189519 / 216692 | 0.758 | 6 |
 | 1250 | 1254 / 1193 | 1815 / 1833 | 66878 / 65150 | 0.750 | 1 |
 | 1251 | 714 / 646 | 1136 / 1076 | 31957 / 39107 | 0.702 | 1 |
-| 1260 | 13430 / 13430 | 16462 / 26451 | 1224051 / 1870159 | 0.960 | 15 |
-| 1300 | 15960 / 15561 | 33531 / 31511 | 951028 / 948501 | 0.752 | 15 |
-| 1350 | 1289 / 623 | 2186 / 1281 | 63561 / 27045 | 0.315 | 0 |
-| 1400 | 8169 / 8097 | 17045 / 24411 | 241169 / 489278 | 0.674 | 27 |
+| 1260 | 13430 / 13430 | 16462 / 26451 | 1224051 / 1870160 | 0.960 | 19 |
+| 1300 | 15960 / 15601 | 33531 / 32313 | 951028 / 963372 | 0.754 | 19 |
+| 1350 | 1289 / 623 | 2186 / 1281 | 63561 / 27045 | 0.315 | 1 |
+| 1400 | 8169 / 8134 | 17045 / 25017 | 241169 / 497909 | 0.681 | 34 |
 | 1402 | 807 / 807 | 1445 / 1556 | 57683 / 60815 | 0.953 | 2 |
 | 1403 | 1444 / 1444 | 4540 / 3941 | 1111337 / 1107074 | 0.994 | 8 |
-| 1450 | 1326 / 395 | 2248 / 1098 | 82298 / 16405 | 0.191 | 1 |
-| 1600 | 1075 / 897 | 2201 / 1614 | 67854 / 51161 | 0.815 | 2 |
-| 1601 | 2107 / 1814 | 4567 / 4143 | 81723 / 96948 | 0.565 | 2 |
-| 1602 | 2601 / 2448 | 3535 / 4247 | 157052 / 141131 | 0.841 | 8 |
-| 1603 | 3901 / 3893 | 5564 / 7235 | 227457 / 266185 | 0.852 | 7 |
-| 1604 | 4700 / 4234 | 12553 / 11203 | 266905 / 266412 | 0.781 | 6 |
-| 1700 | 1228 / 1167 | 2107 / 1958 | 64817 / 61342 | 0.947 | 2 |
-| 1800 | 11235 / 11162 | 27710 / 27948 | 1038931 / 1225711 | 0.794 | 19 |
-| 1900 | 10032 / 8337 | 24107 / 8656 | 811131 / 519919 | 0.708 | 9 |
-| 2000 | 484 / 411 | 26536 / 29960 | 6694872 / 5551957 | 0.780 | 36 |
-| 2001 | 1849 / 1800 | 2775 / 2705 | 164138 / 166990 | 0.927 | 1 |
+| 1450 | 1326 / 395 | 2248 / 1096 | 82298 / 16382 | 0.191 | 2 |
+| 1600 | 1075 / 1072 | 2201 / 2240 | 67854 / 67202 | 0.991 | 2 |
+| 1601 | 2107 / 1887 | 4567 / 4515 | 81723 / 104698 | 0.554 | 3 |
+| 1602 | 2601 / 2601 | 3535 / 4534 | 157052 / 169507 | 0.871 | 10 |
+| 1603 | 3901 / 3893 | 5564 / 7240 | 227457 / 266265 | 0.853 | 8 |
+| 1604 | 4700 / 4244 | 12553 / 11253 | 266905 / 266987 | 0.781 | 7 |
+| 1700 | 1228 / 1227 | 2107 / 2098 | 64817 / 64922 | 0.994 | 2 |
+| 1800 | 11235 / 11030 | 27710 / 26933 | 1038931 / 1192368 | 0.788 | 23 |
+| 1900 | 10032 / 10030 | 24107 / 26015 | 811131 / 903173 | 0.979 | 27 |
+| 2000 | 484 / 411 | 26536 / 29990 | 6694872 / 5552709 | 0.780 | 43 |
+| 2001 | 1849 / 1849 | 2775 / 2791 | 164138 / 166570 | 0.955 | 1 |
 
 IoU is the share of 0.5 m cells walkable in either mesh that are walkable in
 both. The shipped meshes were baked by hand with differing settings and inputs,
 so they are a reference, not ground truth:
 
-- 1000, 1001, 1203, 1260, 1402, 1403, 1700 and 2001 match closely (IoU ≥ 0.92);
-  most other zones are 0.7–0.85.
+- 1203, 1260, 1402, 1403, 1600, 1700, 1900 and 2001 match closely
+  (IoU ≥ 0.95); most other zones are 0.7–0.87.
+- 1000 and 1001 have an invisible blocker (LOT 2212) under the ship, a slab
+  850 m across with `add_to_navmesh` set. By the client's rules it is in the
+  mesh, as an island nothing can reach; the shipped meshes leave it out.
 - The shipped property meshes (1102/1150, 1350, 1450) include the flat unused
   terrain floor far under the zone; this tool always drops it.
 - Forbidden Valley (1400) was baked without its terrain; `edits/1400.json`
-  ignores it (IoU 0.67 → 0.78).
+  ignores it (IoU 0.68 → 0.79).
 - 1102 is the same map file as 1150.
-- 1601 is a LEGO Universe Partner (LUP) world. Its shipped mesh looks rough,
-  and the remaining difference is mostly at edges and ledges.
+- 1601 is a LEGO Universe Partner (LUP) world; its shipped mesh looks rough.
 
 ## Visual editor
 
@@ -170,7 +144,7 @@ so they are a reference, not ground truth:
 - **Parameters**: agent, voxel, region, edge and detail settings; the tile grid
   (Build > *Match Shipped .bin* takes a shipped mesh's settings, origin and
   extent and tiles, and shows it as the reference); cropping at the zone's
-  boundary; reachability pruning; walker areas; threads.
+  boundary; reachability pruning; threads.
   Builds run in the background.
 - **Object roles**: every object is coloured by what the build does with it
   (grey/brown geometry, red carver, orange both, faint ignored). Change a role
@@ -185,9 +159,6 @@ so they are a reference, not ground truth:
 - **Path test**: Shift+click sets the start and Ctrl+click the end, on the mesh
   or the geometry; the editor runs Detour's `findPath`/`findStraightPath` and
   draws the path (yellow), logging its length or that the end is unreachable.
-  *Path test as* picks the walker class whose filter it uses. With walker
-  areas, polygons that stop a class are drawn yellow (players), red
-  (enemies) or blue (pets), mixed where they stop several.
 
 Command line: `navmesh_editor [--cdclient <sqlite>] <client root> [zone]
 [--edits zone.json] [--like shipped.bin] [--build] [--screenshot out.png]`.

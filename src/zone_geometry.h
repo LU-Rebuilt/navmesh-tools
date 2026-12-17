@@ -40,12 +40,7 @@ struct ObjectGeo {
     // carved out of the navmesh (nothing the server walks may go there).
     bool geometry = true;
     bool carve = false;
-    std::string carve_reason;   // "navmesh_carver", "carver_only", "enemy blocker (group N)"
-    // Which walker classes the carve stops (WalkerBits in collision_filter.h):
-    // all of them for a navmesh_carver, else those its collision group
-    // touches. Only used when the build marks walker areas
-    // (BuildConfig::walker_areas); otherwise a carve removes the area for all.
-    uint8_t blocks = 7;
+    std::string carve_reason;   // "navmesh_carver" or "carver_only"
 
     // What the rules above decided, before any edit (see zone_edits.h).
     bool auto_geometry = true;

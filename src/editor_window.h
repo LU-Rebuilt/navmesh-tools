@@ -128,8 +128,6 @@ private:
     QLabel* gridLabel_ = nullptr;
     QCheckBox* pruneCheck_ = nullptr;
     QCheckBox* cropCheck_ = nullptr;
-    QCheckBox* areasCheck_ = nullptr;
-    QComboBox* pathClass_ = nullptr;   // path test as: any, player, enemy, pet
     QSpinBox* threadsSpin_ = nullptr;
 
     // Path test

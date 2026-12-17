@@ -146,15 +146,15 @@ LotAsset CdClientDb::resolve_lot(uint32_t lot) const {
     result.lot = lot;
     if (!db_) return result;
 
-    // Look up physics asset — SimplePhysics (3) or ControllablePhysics (1).
-    // Prefer type 3 (static) over type 1 by ordering.
+    // The physics component: SimplePhysics (3) first, then the phantoms (40,
+    // 20), then ControllablePhysics (1).
     {
         auto stmt = prepare(db_.get(),
-            "SELECT pc.physics_asset, cr.component_type, pc.\"static\", pc.collisionGroup "
+            "SELECT pc.physics_asset, cr.component_type, pc.\"static\", pc.collisionGroup, pc.pcShapeType "
             "FROM PhysicsComponent pc "
             "INNER JOIN ComponentsRegistry cr ON cr.component_id = pc.id "
-            "WHERE cr.id = ? AND cr.component_type IN (1, 3, 40) "
-            "ORDER BY CASE cr.component_type WHEN 3 THEN 0 WHEN 1 THEN 1 ELSE 2 END "
+            "WHERE cr.id = ? AND cr.component_type IN (3, 40, 20, 1) "
+            "ORDER BY CASE cr.component_type WHEN 3 THEN 0 WHEN 40 THEN 1 WHEN 20 THEN 2 ELSE 3 END "
             "LIMIT 1");
         sqlite3_bind_int(stmt.get(), 1, static_cast<int>(lot));
 
@@ -163,6 +163,7 @@ LotAsset CdClientDb::resolve_lot(uint32_t lot) const {
             result.physics_component_type = sqlite3_column_int(stmt.get(), 1);
             result.is_static = sqlite3_column_double(stmt.get(), 2) >= 1.0;
             result.collision_group = sqlite3_column_int(stmt.get(), 3);
+            result.pc_shape_type = sqlite3_column_int(stmt.get(), 4);
         }
     }
 
@@ -196,11 +197,11 @@ std::unordered_map<uint32_t, LotAsset> CdClientDb::resolve_lots(
                       unique_lots.end());
 
     auto phys_stmt = prepare(db_.get(),
-        "SELECT pc.physics_asset, cr.component_type, pc.\"static\", pc.collisionGroup "
+        "SELECT pc.physics_asset, cr.component_type, pc.\"static\", pc.collisionGroup, pc.pcShapeType "
         "FROM PhysicsComponent pc "
         "INNER JOIN ComponentsRegistry cr ON cr.component_id = pc.id "
-        "WHERE cr.id = ? AND cr.component_type IN (1, 3, 40) "
-        "ORDER BY CASE cr.component_type WHEN 3 THEN 0 WHEN 1 THEN 1 ELSE 2 END "
+        "WHERE cr.id = ? AND cr.component_type IN (3, 40, 20, 1) "
+        "ORDER BY CASE cr.component_type WHEN 3 THEN 0 WHEN 40 THEN 1 WHEN 20 THEN 2 ELSE 3 END "
         "LIMIT 1");
 
     auto render_stmt = prepare(db_.get(),
@@ -220,6 +221,7 @@ std::unordered_map<uint32_t, LotAsset> CdClientDb::resolve_lots(
             asset.physics_component_type = sqlite3_column_int(phys_stmt.get(), 1);
             asset.is_static = sqlite3_column_double(phys_stmt.get(), 2) >= 1.0;
             asset.collision_group = sqlite3_column_int(phys_stmt.get(), 3);
+            asset.pc_shape_type = sqlite3_column_int(phys_stmt.get(), 4);
         }
 
         // Render

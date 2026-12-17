@@ -38,7 +38,7 @@ add_library(navmesh_core STATIC
     src/recast_builder.cpp src/recast_builder.h
     src/mset_writer.cpp src/mset_writer.h
     src/cdclient_db.cpp src/cdclient_db.h
-    src/collision_filter.cpp src/collision_filter.h
+   
     src/navmesh_stats.cpp src/navmesh_stats.h
     src/zone_edits.cpp src/zone_edits.h
 )

@@ -1,5 +1,4 @@
 #include "zone_geometry.h"
-#include "collision_filter.h"
 
 #include "netdevil/zone/luz/luz_reader.h"
 #include "netdevil/zone/lvl/lvl_reader.h"
@@ -8,7 +7,6 @@
 #include "havok/converters/hkx_geometry.h"
 #include "gamebryo/nif/nif_reader.h"
 #include "gamebryo/nif/nif_geometry.h"
-#include "common/primitives/primitives.h"
 
 #include <algorithm>
 #include <cmath>
@@ -186,29 +184,24 @@ ObjectGeo load_nif_mesh(const std::filesystem::path& nif_path, const Placement& 
 // LDF settings
 // ---------------------------------------------------------------------------
 
+// The level settings the client's physics components read that decide what
+// an object adds to the navmesh (see the rules in load_zone_geometry).
 struct ObjectLdfSettings {
-    bool intangible = false;
-    bool no_physics = false;
-    bool ignore_collision = false;
-    bool render_disabled = false;  // renderDisabled: placed invisible
-    bool create_physics = true;
+    bool create_physics = true;    // create_physics: 0 = no physics at all
     // Level-editor flag, set (7:1) on ~95% of placed objects; 0 keeps an
     // object's collision out of the navmesh.
     bool add_to_navmesh = true;
     bool navmesh_carver = false;   // carve it out of the navmesh
-    bool carver_only = false;      // carve only: the client never loads it
-    bool has_group_override = false;
-    int32_t collision_group = 0;   // CollisionGroupID, replaces PhysicsComponent.collisionGroup
-    // surfaceType: the walking surface material that
-    // LWOSimplePhysicsComponent::LoadConfigData (0x00c7b750) reads. Levels set
-    // it on collision meant to be stood on, such as an invisible ice floor.
-    bool has_surface_type = false;
-    int primitive_type = -1;
-    float primitive_x = 0, primitive_y = 0, primitive_z = 0;
+    bool carver_only = false;      // carve only
+    bool has_primitive = false;    // primitiveModelType: a primitive shape, not an HKX
+    bool has_shape_type = false;   // shapeType: replaces PhysicsComponent.pcShapeType
+    int32_t shape_type = 0;
+    bool physics_user_gen = false; // physicsUserGen: the HKX of a user-built model
+    std::string hkx_name;          // hkx_name: replaces PhysicsComponent.physics_asset
 };
 
 // A config flag is set when its value parses as a non-zero integer (or reads
-// "true"), as DarkflameServer's PhysicsComponent reads navmesh_carver/carver_only.
+// "true"), as LwoNameValue::GetBool does.
 static bool ldf_true(const std::string& v) {
     return v == "true" || std::atoi(v.c_str()) != 0;
 }
@@ -218,20 +211,14 @@ static ObjectLdfSettings parse_ldf_settings(const lu::assets::LvlObject& obj) {
     for (const auto& entry : obj.config) {
         const auto& k = entry.key;
         const auto& v = entry.raw_value;
-        if (k == "is_intangible" || k == "intangible") s.intangible = ldf_true(v);
-        else if (k == "nophysics" || k == "no_physics") s.no_physics = ldf_true(v);
-        else if (k == "ignore_collision") s.ignore_collision = ldf_true(v);
-        else if (k == "renderDisabled") s.render_disabled = ldf_true(v);
-        else if (k == "create_physics") s.create_physics = ldf_true(v);
+        if (k == "create_physics") s.create_physics = ldf_true(v);
         else if (k == "add_to_navmesh") s.add_to_navmesh = ldf_true(v);
         else if (k == "navmesh_carver") s.navmesh_carver = ldf_true(v);
         else if (k == "carver_only") s.carver_only = ldf_true(v);
-        else if (k == "surfaceType") s.has_surface_type = true;
-        else if (k == "CollisionGroupID") { s.has_group_override = true; s.collision_group = std::atoi(v.c_str()); }
-        else if (k == "primitiveModelType") s.primitive_type = std::atoi(v.c_str());
-        else if (k == "primitiveModelValueX") s.primitive_x = static_cast<float>(std::atof(v.c_str()));
-        else if (k == "primitiveModelValueY") s.primitive_y = static_cast<float>(std::atof(v.c_str()));
-        else if (k == "primitiveModelValueZ") s.primitive_z = static_cast<float>(std::atof(v.c_str()));
+        else if (k == "primitiveModelType") s.has_primitive = true;
+        else if (k == "shapeType") { s.has_shape_type = true; s.shape_type = std::atoi(v.c_str()); }
+        else if (k == "physicsUserGen") s.physics_user_gen = ldf_true(v);
+        else if (k == "hkx_name") s.hkx_name = v;
     }
     return s;
 }
@@ -245,31 +232,6 @@ static bool node_type_can_contribute(lu::assets::LvlNodeType stored) {
         default:
             return false;
     }
-}
-
-// ---------------------------------------------------------------------------
-// Primitive geometry generation (built at the origin, then placed)
-// ---------------------------------------------------------------------------
-
-static ObjectGeo make_primitive(uint32_t lot, const ObjectLdfSettings& ldf, const Placement& at) {
-    ObjectGeo obj;
-    obj.lot = lot; obj.source = "primitive";
-    lu::assets::PrimitiveMesh pm;
-    if (ldf.primitive_type == 3) {
-        obj.label = "LOT " + std::to_string(lot) + " — sphere primitive";
-        pm = lu::assets::generate_sphere(0, 0, 0, ldf.primitive_x > 0 ? ldf.primitive_x : 1.0f);
-    } else {
-        // Box (1), cylinder (2) and capsule (4) are approximated by their box.
-        obj.label = "LOT " + std::to_string(lot) + " — box primitive";
-        pm = lu::assets::generate_box(0, 0, 0, ldf.primitive_x * 0.5f, ldf.primitive_y * 0.5f,
-                                      ldf.primitive_z * 0.5f);
-    }
-    for (size_t i = 0; i + 2 < pm.vertices.size(); i += 3)
-        obj_add_vertex(obj, pm.vertices[i], pm.vertices[i+1], pm.vertices[i+2]);
-    for (size_t i = 0; i + 2 < pm.indices.size(); i += 3)
-        obj_add_triangle(obj, pm.indices[i], pm.indices[i+1], pm.indices[i+2]);
-    place(obj, at);
-    return obj;
 }
 
 // ---------------------------------------------------------------------------
@@ -460,39 +422,15 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
     std::vector<uint32_t> lot_list(unique_lots.begin(), unique_lots.end());
     auto asset_map = cdclient.resolve_lots(lot_list);
 
-    int hkx_loaded = 0, prim_loaded = 0, nif_loaded = 0, skipped = 0;
+    int hkx_loaded = 0, skipped = 0;
 
-    auto is_invisible_render = [](const std::string& path) {
-        std::string lower = path;
-        for (auto& c : lower) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-        return lower.find("misc_phys_") != std::string::npos || lower.find("invisible") != std::string::npos ||
-               lower.find("invisable") != std::string::npos || lower.find("empty.nif") != std::string::npos;
-    };
-
-    auto is_trigger_asset = [](const std::string& path) {
-        std::string lower = path;
-        for (auto& c : lower) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-        return lower.find("trigger") != std::string::npos;
-    };
-
-    // The HKX for an asset: the CDClient physics_asset (under physics/ or as
-    // given), else derived from the render asset (mesh/x.nif -> physics/x.hkx).
-    auto find_hkx = [&](const LotAsset& asset) {
-        fs::path hkx_file;
-        if (!asset.physics_asset.empty() && asset.physics_asset != "NO_PHYSICS") {
-            hkx_file = find_asset_file(client_root, "physics/" + asset.physics_asset);
-            if (hkx_file.empty()) hkx_file = find_asset_file(client_root, asset.physics_asset);
-        }
-        if (hkx_file.empty() && !asset.render_asset.empty()) {
-            std::string derived = normalize_asset_path(asset.render_asset);
-            auto meshPos = derived.find("mesh/");
-            if (meshPos != std::string::npos) {
-                derived.replace(meshPos, 5, "physics/");
-                if (derived.size() >= 4 && derived.substr(derived.size() - 4) == ".nif")
-                    derived = derived.substr(0, derived.size() - 4) + ".hkx";
-                hkx_file = find_asset_file(client_root, derived);
-            }
-        }
+    // The HKX the client loads: the level's hkx_name, else the CDClient
+    // physics_asset, under physics/.
+    auto find_hkx = [&](const LotAsset& asset, const ObjectLdfSettings& ldf) {
+        const std::string& name = !ldf.hkx_name.empty() ? ldf.hkx_name : asset.physics_asset;
+        if (name.empty() || name == "NO_PHYSICS" || name == ".hkx") return fs::path();
+        fs::path hkx_file = find_asset_file(client_root, "physics/" + name);
+        if (hkx_file.empty()) hkx_file = find_asset_file(client_root, name);
         return hkx_file;
     };
 
@@ -501,63 +439,48 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         auto it = asset_map.find(inst.lot);
         const LotAsset* asset = it == asset_map.end() ? nullptr : &it->second;
 
-        // Carving, as DarkflameServer's movement blockers decide it
-        // (dpMovementBlockers::BlockingFilter): any navmesh_carver, and any solid
-        // (SimplePhysics) object whose collision group stops enemies but not players.
-        // A solid object that stops only pets is carved for pets alone (it has
-        // an effect only when the build marks walker areas).
-        int32_t group = ldf.has_group_override ? ldf.collision_group : (asset ? asset->collision_group : 0);
-        const bool solid = asset && asset->physics_component_type == 3;
-        const uint8_t touched = walker_mask(static_cast<uint32_t>(group));
-        std::string carve_reason;
-        uint8_t blocks = touched;
-        if (ldf.navmesh_carver) { carve_reason = ldf.carver_only ? "carver_only" : "navmesh_carver"; blocks = kWalkerAll; }
-        else if (solid && is_enemy_only_blocker(static_cast<uint32_t>(group)))
-            carve_reason = "enemy blocker (group " + std::to_string(group) + ")";
-        else if (solid && touched == kWalkerPet)
-            carve_reason = "pet blocker (group " + std::to_string(group) + ")";
-        // Invisible solid collision (blocking volumes: misc_phys_* boxes, invisible
-        // boxes, renderDisabled primitives) is a wall, not a floor: carving it
-        // keeps walkers out without making its top or underside walkable.
-        // One the level gives a surfaceType is a floor (a walking surface
-        // material) and is walkable geometry instead.
-        const bool invisible = ldf.render_disabled || (asset && is_invisible_render(asset->render_asset));
-        const bool invisible_floor = invisible && ldf.has_surface_type;
-        if (carve_reason.empty() && solid && invisible && !invisible_floor && touched != 0 &&
-            inst.node_ok && !ldf.no_physics && !ldf.ignore_collision && ldf.create_physics)
-            carve_reason = "invisible blocker (group " + std::to_string(group) + ")";
-        const bool carve = !carve_reason.empty();
-
-        // Geometry: solid collision the client builds (never carver_only
-        // objects, which it does not load), unless the level opts it out with
-        // add_to_navmesh=0. Phantoms (40) and trigger shapes are volumes
-        // nothing stands on.
-        const bool geometry = (!invisible || invisible_floor) && inst.node_ok && !ldf.carver_only && !ldf.intangible && !ldf.no_physics &&
-                              !ldf.ignore_collision && ldf.create_physics && ldf.add_to_navmesh && asset &&
-                              (asset->physics_component_type == 3 || asset->physics_component_type == 1) &&
-                              !is_trigger_asset(asset->physics_asset) && !is_trigger_asset(asset->render_asset) &&
-                              touches_walkers(static_cast<uint32_t>(group));
-        if (!geometry && !carve)
+        // What the client's physics components send with their HKX load
+        // (ResMgr2LoadHKX), which is what goes into the navmesh. Collision groups
+        // play no part: the navmesh is the same for every agent, and the
+        // client's path requests (RequestPathToTarget, 0x00f732e0) carry only
+        // the two points and the agent's radius.
+        //  - LWOSimplePhysComponent::CreatePhysics (0x00cb1d10): only an HKX
+        //    shape (no primitive, shape type 0) with create_physics set and a
+        //    physics asset other than NO_PHYSICS. It adds to the navmesh when
+        //    add_to_navmesh is set and it is no carver; it carves when
+        //    navmesh_carver or carver_only is set.
+        //  - LWOPhantomPhysComponent::LoadTemplateData (0x00ccfb10) and
+        //    LWORigidBodyPhantomComponent::LoadTemplateData (0x00cb90f0): an HKX
+        //    shape never adds to the navmesh, and carves when navmesh_carver or
+        //    carver_only is set.
+        //  - ControllablePhysics and primitive shapes send nothing.
+        const int type = asset ? asset->physics_component_type : 0;
+        const int shape = ldf.has_shape_type && type == 3 ? ldf.shape_type : (asset ? asset->pc_shape_type : -1);
+        const bool hkx_shape = asset && !ldf.has_primitive && !ldf.physics_user_gen && shape == 0;
+        const bool carver = ldf.navmesh_carver || ldf.carver_only;
+        bool geometry = false, carve = false;
+        if (inst.node_ok && hkx_shape) {
+            if (type == 3 && ldf.create_physics) {
+                geometry = ldf.add_to_navmesh && !carver;
+                carve = carver;
+            } else if (type == 40 || type == 20) {
+                carve = carver;
+            }
+        }
+        const std::string carve_reason = !carve ? "" : ldf.carver_only ? "carver_only" : "navmesh_carver";
+        if (!geometry && !carve) {
             geo.seeds.push_back({inst.at.pos[0], inst.at.pos[1], inst.at.pos[2]});
-        if (!geometry && !carve) { skipped++; continue; }
+            skipped++;
+            continue;
+        }
 
         ObjectGeo obj;
-        if (ldf.primitive_type >= 1 && ldf.primitive_type <= 4) {
-            obj = make_primitive(inst.lot, ldf, inst.at);
-            if (!obj.triangles.empty()) { geo.prim_tris += static_cast<int>(obj.triangles.size()); prim_loaded++; }
-        } else if (asset) {
-            fs::path hkx_file = find_hkx(*asset);
-            if (!hkx_file.empty()) {
-                obj = load_hkx_collision(hkx_file, inst.at);
-                if (!obj.triangles.empty()) { geo.hkx_tris += static_cast<int>(obj.triangles.size()); hkx_loaded++; }
-            } else if (carve && !asset->render_asset.empty()) {
-                // A carver without a collision shape: its render mesh gives the area.
-                fs::path nif_file = find_asset_file(client_root, asset->render_asset);
-                if (!nif_file.empty()) {
-                    obj = load_nif_mesh(nif_file, inst.at);
-                    if (!obj.triangles.empty()) { geo.nif_tris += static_cast<int>(obj.triangles.size()); nif_loaded++; }
-                }
-            }
+        fs::path hkx_file = find_hkx(*asset, ldf);
+        if (!hkx_file.empty()) {
+            // (Without a file the client falls back to a 2x2x2 box physics
+            // shape, which it does not send to the navmesh.)
+            obj = load_hkx_collision(hkx_file, inst.at);
+            if (!obj.triangles.empty()) { geo.hkx_tris += static_cast<int>(obj.triangles.size()); hkx_loaded++; }
         }
         if (obj.triangles.empty()) { skipped++; continue; }
 
@@ -569,7 +492,6 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
         obj.geometry = geometry;
         obj.carve = carve;
         obj.carve_reason = carve_reason;
-        obj.blocks = carve ? blocks : kWalkerAll;
         if (carve) { geo.carvers++; obj.label += " [carve: " + carve_reason + "]"; }
         geo.objects.push_back(std::move(obj));
         geo.objects_with_geo++;
@@ -604,10 +526,8 @@ ZoneGeometry load_zone_geometry(const CdClientDb& cdclient, uint32_t zone_id) {
 
     std::cerr << "Zone " << zone_id << " geometry loaded:\n"
               << "  " << geo.objects.size() << " object meshes\n"
-              << "  " << geo.terrain_tris << " terrain + " << geo.hkx_tris << " HKX + "
-              << geo.nif_tris << " NIF + " << geo.prim_tris << " primitive\n"
-              << "  " << hkx_loaded << " HKX, " << prim_loaded << " primitive, "
-              << nif_loaded << " NIF, " << geo.carvers << " carvers, " << skipped << " skipped\n";
+              << "  " << geo.terrain_tris << " terrain + " << geo.hkx_tris << " HKX triangles\n"
+              << "  " << hkx_loaded << " HKX, " << geo.carvers << " carvers, " << skipped << " skipped\n";
 
     return geo;
 }
