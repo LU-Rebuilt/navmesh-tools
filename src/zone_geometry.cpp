@@ -168,6 +168,8 @@ ObjectGeo load_nif_mesh(const std::filesystem::path& nif_path, const Placement& 
         auto nif = lu::assets::nif_parse(data);
         auto extraction = lu::assets::extractNifGeometry(nif);
         for (auto& em : extraction.meshes) {
+            // One solid model, not every LOD level on top of it.
+            if (em.lod_level > 0 || em.lod_never_drawn) continue;
             int base = static_cast<int>(obj.vertices.size());
             for (size_t i = 0; i + 2 < em.vertices.size(); i += 3)
                 obj_add_vertex(obj, em.vertices[i], em.vertices[i+1], em.vertices[i+2]);
