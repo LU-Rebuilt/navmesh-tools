@@ -88,6 +88,31 @@ in the HKX file's own space, in the terms `dtTileCache::addBoxObstacle` (center,
 half extents, yaw) and `addObstacle` (bottom center, radius, height) take. The
 schema is in `src/footprints.h`.
 
+### Havok navmeshes (.hkt)
+
+Early clients (0.179.12 to 0.189.15) have the game's own Havok AI navmesh beside each
+zone's `.luz`.
+
+```
+navmesh_cli hkt-info <file.hkt> [--json out.json]
+navmesh_cli convert <file.hkt> [--like shipped.bin] [--cell S] [--tile N] [--radius R]
+                    [--height H] [--climb C] [--threads N] -o <out.bin>
+```
+
+`convert` makes a DarkflameServer `.bin` of the same ground. Havok's polygons have up to 48
+sides and no tiles, and Detour allows 6 sides and needs tiles, so the surface is rebuilt
+through Recast: every face counts as walkable, and nothing is cropped or eroded unless
+`--radius` is given. The walkable area stays within about 0.3% of the original (Avant
+Gardens, Nimbus Station, Avant Gardens medium property). A zone that needs more tiles than a
+`.bin` can hold gets larger tiles; Nimbus Station needs `--tile 128`.
+
+The Havok meshes cover the whole terrain, also outside the play area. `--like` takes a
+shipped mesh's grid and tiles: converted that way, 0.179.12's Avant Gardens covers 90% of the
+shipped 1100.bin, and has walkable ground in its tiles that the shipped mesh does not.
+
+`hkt-info --json` writes everything in the file. See `src/havok/navmesh/README.md` in
+lu-assets for the format.
+
 ## What goes into the mesh
 
 One `.bin` per zone, shared by every agent size. It is built at a small radius
@@ -252,6 +277,10 @@ when hovered, and Help > *What's This?* (Shift+F1) explains the one clicked.
 - **Edits files**: File > *Save Edits* writes the roles you changed and the build
   settings to JSON (see `src/zone_edits.h`); `navmesh_cli build --edits` builds
   the same mesh. `edits/` holds per-zone edits.
+- **Havok Navmesh tab**: File > *Open Havok Navmesh* shows a `.hkt`, alone or over a loaded
+  zone, coloured by region, cluster or face data, with its path graph. Click a face for all
+  its values; the tab lists everything in the file. *Convert* turns it into a navmesh to
+  test, compare and save.
 - **Reference**: File > *Load Reference MSET* draws another mesh as a magenta
   outline; Build > *Compare with Reference* logs tiles, polygons, area and
   footprint IoU (also after each build).
@@ -261,7 +290,7 @@ when hovered, and Help > *What's This?* (Shift+F1) explains the one clicked.
 
 Command line: `navmesh_editor [--cdclient <sqlite>] <client root> [zone]
 [--edits zone.json] [--like shipped.bin] [--build] [--screenshot out.png]
-[--window-screenshot out.png]`; `--help` lists them.
+[--window-screenshot out.png] [--hkt file.hkt]`; `--help` lists them.
 
 ## Building
 

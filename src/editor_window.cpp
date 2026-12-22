@@ -9,6 +9,7 @@
 #include <DetourNavMeshQuery.h>
 
 #include "editor_help.h"
+#include "hkt_panel.h"
 #include "object_browser.h"
 #include "file_browser.h"
 
@@ -49,7 +50,7 @@
 namespace navmesh_editor {
 
 // Bump when the docks change, so an old saved layout is not applied to new docks.
-static constexpr int kLayoutVersion = 2;
+static constexpr int kLayoutVersion = 3;
 
 EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
     setWindowTitle("Navmesh Editor");
@@ -119,6 +120,8 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
     fileMenu->addSeparator();
     fileMenu->addAction(openMsetAct_);
     fileMenu->addAction(saveMsetAct_);
+    fileMenu->addAction("Open &Havok Navmesh (.hkt)...", QKeySequence("Ctrl+H"), this, &EditorWindow::onOpenHkt)
+        ->setToolTip("Show the AI navmesh an early client has beside a zone's .luz");
     fileMenu->addSeparator();
     fileMenu->addAction("Load &Edits...", QKeySequence("Ctrl+E"), this, &EditorWindow::onLoadEdits);
     fileMenu->addAction("Save Edi&ts...", QKeySequence("Ctrl+Shift+E"), this, &EditorWindow::onSaveEdits);
@@ -166,6 +169,14 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
         glWidget_->update();
     });
 
+    auto* showHktAct = viewMenu->addAction("Show &Havok Navmesh");
+    showHktAct->setCheckable(true);
+    showHktAct->setChecked(true);
+    connect(showHktAct, &QAction::toggled, [this](bool checked) {
+        glWidget_->showHkt_ = checked;
+        glWidget_->update();
+    });
+
     viewMenu->addSeparator();
 
     auto* showWireAct = viewMenu->addAction("Show &Wireframe");
@@ -199,7 +210,10 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
     viewMenu->addSeparator();
 
     viewMenu->addAction("&Fit to Visible", QKeySequence("F"),
-                        [this]() { glWidget_->fitToVisible(); });
+                        [this]() {
+                            if (geometry_.objects.empty() && hkt_) glWidget_->fitToHkt();
+                            else glWidget_->fitToVisible();
+                        });
 
     viewMenu->addAction("Fit to &Selected", QKeySequence("Shift+F"),
                         [this]() {
@@ -260,8 +274,24 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
     objDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
     addDockWidget(Qt::RightDockWidgetArea, objDock);
 
+    hktPanel_ = new HktPanel;
+    hktDock_ = new QDockWidget("Havok Navmesh", this);
+    hktDock_->setObjectName("hktDock");
+    hktDock_->setWidget(hktPanel_);
+    hktDock_->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
+    addDockWidget(Qt::RightDockWidgetArea, hktDock_);
+    connect(hktPanel_, &HktPanel::openRequested, this, &EditorWindow::onOpenHkt);
+    connect(hktPanel_, &HktPanel::convertRequested, this, &EditorWindow::convertHkt);
+    connect(hktPanel_, &HktPanel::exportRequested, this, &EditorWindow::onExportHkt);
+    connect(hktPanel_, &HktPanel::clearRequested, this, &EditorWindow::clearHkt);
+    connect(hktPanel_, &HktPanel::viewChanged, [this]() { glWidget_->setHktView(hktPanel_->view()); });
+    connect(hktPanel_, &HktPanel::faceChosen, [this](int f) { chooseHktFace(f, true); });
+    connect(hktPanel_, &HktPanel::nodeChosen, this, &EditorWindow::chooseHktNode);
+    connect(hktPanel_, &HktPanel::focusRequested, this, &EditorWindow::flyTo);
+
     tabifyDockWidget(startDock, paramDock);
     tabifyDockWidget(paramDock, objDock);
+    tabifyDockWidget(objDock, hktDock_);
     startDock->raise();
     resizeDocks({startDock}, {440}, Qt::Horizontal);
 
@@ -285,6 +315,7 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
     viewMenu->addAction(startDock->toggleViewAction());
     viewMenu->addAction(paramDock->toggleViewAction());
     viewMenu->addAction(objDock->toggleViewAction());
+    viewMenu->addAction(hktDock_->toggleViewAction());
     viewMenu->addAction(consoleDock->toggleViewAction());
 
     // ---- Toolbar: the main steps, with words ----
@@ -340,7 +371,8 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
         "<td style='color:#e68c1a'>&nbsp;■</td><td>geometry + carver</td></tr>"
         "<tr><td style='color:#44bb55'>■</td><td>navmesh</td>"
         "<td style='color:#ff44ff'>&nbsp;□</td><td>reference</td></tr>"
-        "<tr><td style='color:#eeee33'>—</td><td>test path</td><td></td><td></td></tr>"
+        "<tr><td style='color:#eeee33'>—</td><td>test path</td>"
+        "<td style='color:#ffffff'>&nbsp;□</td><td>Havok navmesh border</td></tr>"
         "</table>");
     legend_->adjustSize();
     glWidget_->installEventFilter(this);
@@ -360,6 +392,7 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
             this, &EditorWindow::onStatsChanged);
     connect(glWidget_, &NavmeshGLWidget::meshClicked,
             this, &EditorWindow::onObjectSelected);
+    connect(glWidget_, &NavmeshGLWidget::hktFaceClicked, [this](int f) { chooseHktFace(f, false); });
     connect(glWidget_, &NavmeshGLWidget::contextRequested,
             this, &EditorWindow::onContextMenu);
     connect(glWidget_, &NavmeshGLWidget::pathPointPicked,
@@ -600,7 +633,7 @@ void EditorWindow::updateViewHint() {
     if (loadThread_)
         text = QString("<b>Loading zone %1...</b><br><br>Reading the terrain and every object's collision.<br>"
                        "Big zones can take a minute.").arg(loadingZoneId_);
-    else if (geometry_.objects.empty() && !navmesh_) {
+    else if (geometry_.objects.empty() && !navmesh_ && !hkt_) {
         if (!cdclient_.is_open())
             text = "<b>Welcome to the Navmesh Editor</b><br><br>"
                    "Start by choosing your LU client folder:<br>"
@@ -1195,14 +1228,18 @@ void EditorWindow::onGenerate() {
 
     // The build reads a copy of the geometry, so the UI stays usable.
     auto geo = std::make_shared<navmesh::ZoneGeometry>(geometry_);
+    startBuild([geo, cfg]() { return navmesh::build_navmesh(*geo, cfg); });
+}
+
+void EditorWindow::startBuild(std::function<dtNavMesh*()> build) {
     QPointer<EditorWindow> self(this);
-    buildThread_ = QThread::create([self, geo, cfg]() {
+    buildThread_ = QThread::create([self, build = std::move(build)]() {
         QElapsedTimer timer;
         timer.start();
         dtNavMesh* mesh = nullptr;
         QString error;
         try {
-            mesh = navmesh::build_navmesh(*geo, cfg);
+            mesh = build();
         } catch (const std::exception& e) {
             error = QString::fromStdString(e.what());
         }
@@ -1217,10 +1254,98 @@ void EditorWindow::onGenerate() {
     updateSteps();
 }
 
+// ---- Havok navmesh ----
+
+bool EditorWindow::loadHkt(const std::string& path) {
+    try {
+        hkt_ = std::make_shared<const lu::assets::HkaiNavMeshFile>(navmesh::load_hkt(path));
+    } catch (const std::exception& e) {
+        QMessageBox::warning(this, "Load Error", QString("Cannot open %1:\n%2")
+                             .arg(QString::fromStdString(path), QString::fromStdString(e.what())));
+        return false;
+    }
+    hktPath_ = QString::fromStdString(path);
+    hktPanel_->setFile(hkt_, hktPath_);
+    glWidget_->loadHkt(hkt_, hktPanel_->view());
+    if (geometry_.objects.empty()) glWidget_->fitToHkt();
+    hktDock_->show();
+    hktDock_->raise();
+    log("Opened Havok navmesh " + hktPath_ + "\n" + QString::fromStdString(navmesh::describe_hkt(*hkt_)).trimmed());
+    updateSteps();
+    return true;
+}
+
+void EditorWindow::onOpenHkt() {
+    const QString path = qt_common::FileBrowserDialog::getOpenFileName(
+        this, "Open Havok Navmesh", QString(), "Havok navmesh (*.hkt);;All Files (*)");
+    if (!path.isEmpty()) loadHkt(path.toStdString());
+}
+
+void EditorWindow::onExportHkt() {
+    if (!hkt_) return;
+    const QString path = qt_common::FileBrowserDialog::getSaveFileName(
+        this, "Export Havok Navmesh as JSON", QFileInfo(hktPath_).completeBaseName() + ".json", "JSON (*.json);;All Files (*)");
+    if (path.isEmpty()) return;
+    try {
+        navmesh::write_hkt_json(*hkt_, path.toStdString());
+        log("Exported to " + path, LogKind::Ok);
+    } catch (const std::exception& e) {
+        QMessageBox::warning(this, "Export Error", QString::fromStdString(e.what()));
+    }
+}
+
+void EditorWindow::clearHkt() {
+    hkt_.reset();
+    hktPath_.clear();
+    hktPanel_->setFile(nullptr, {});
+    glWidget_->loadHkt(nullptr, hktPanel_->view());
+    updateSteps();
+}
+
+void EditorWindow::chooseHktFace(int face, bool move) {
+    hktPanel_->showFace(face);
+    glWidget_->selectHktFace(face);
+    if (move) glWidget_->focusHktFace(face);
+    hktDock_->raise();
+}
+
+void EditorWindow::chooseHktNode(int node) {
+    hktPanel_->showNode(node);
+    glWidget_->selectHktNode(node);
+    glWidget_->focusHktNode(node);
+}
+
+void EditorWindow::showHktPart(const QString& color, bool graph, int face, int node) {
+    HktView v = hktPanel_->view();
+    if (color == "cluster") v.color = HktColor::Cluster;
+    else if (color == "data") v.color = HktColor::Data;
+    else if (color == "plain") v.color = HktColor::Plain;
+    v.graph = graph;
+    hktPanel_->setView(v);
+    if (face >= 0) chooseHktFace(face, true);
+    if (node >= 0) chooseHktNode(node);
+}
+
+void EditorWindow::convertHkt() {
+    if (!hkt_ || buildThread_) return;
+    const auto cfg = currentConfig();
+    log(QString("Converting the Havok navmesh: cell %1, tile %2, agent h %3 climb %4%5")
+        .arg(cfg.cell_size).arg(cfg.tile_size).arg(cfg.agent_height).arg(cfg.agent_max_climb)
+        .arg(cfg.tile_mask.empty() ? "" : ", tiles of the matched .bin only"));
+    statusBar()->showMessage("Converting the Havok navmesh...");
+    convertingHkt_ = true;
+    hktPanel_->setConverting(true);
+    auto file = hkt_;
+    startBuild([file, cfg]() { return navmesh::convert_hkt(file->mesh, cfg); });
+}
+
 void EditorWindow::finishBuild(dtNavMesh* mesh, double seconds, const QString& error) {
     if (buildThread_) buildThread_->wait();
     buildThread_ = nullptr;
     generateAct_->setText("&Generate Navmesh");
+    const bool converted = convertingHkt_;
+    convertingHkt_ = false;
+    hktPanel_->setConverting(false);
     if (!mesh) {
         statusBar()->clearMessage();
         buildStatusLabel_->setText("<span style='color:#e55'>The build failed; see the console.</span>");
@@ -1233,8 +1358,8 @@ void EditorWindow::finishBuild(dtNavMesh* mesh, double seconds, const QString& e
     glWidget_->loadNavmesh(navmesh_);
     const auto sum = navmesh::summarize(navmesh_);
     const auto isl = navmesh::islands(navmesh_);
-    const QString msg = QString("Generated in %1 s: %2 tiles, %3 polys, %4 m2 walkable, %5 islands")
-        .arg(seconds, 0, 'f', 1).arg(sum.tiles).arg(sum.polys).arg(sum.area, 0, 'f', 0).arg(isl.size());
+    const QString msg = QString("%1 in %2 s: %3 tiles, %4 polys, %5 m2 walkable, %6 islands")
+        .arg(converted ? "Converted" : "Generated").arg(seconds, 0, 'f', 1).arg(sum.tiles).arg(sum.polys).arg(sum.area, 0, 'f', 0).arg(isl.size());
     statusBar()->showMessage(msg, 10000);
     log(msg, LogKind::Ok);
     buildStatusLabel_->setText(QString("Built in %1 s: %2 tiles, %3 polygons, %4 m\u00B2 walkable in %5 separate "

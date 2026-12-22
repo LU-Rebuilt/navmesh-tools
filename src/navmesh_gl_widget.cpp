@@ -143,6 +143,208 @@ void NavmeshGLWidget::loadReference(const dtNavMesh* mesh) {
     update();
 }
 
+// ---------------------------------------------------------------------------
+// Havok navmesh
+// ---------------------------------------------------------------------------
+
+namespace {
+// A steady, well spread colour for an index.
+void index_color(int i, float* c) {
+    const float h = std::fmod(static_cast<float>(i) * 0.61803399f, 1.0f) * 6.0f;
+    const float x = 1.0f - std::fabs(std::fmod(h, 2.0f) - 1.0f);
+    const float rgb[6][3] = {{1, x, 0}, {x, 1, 0}, {0, 1, x}, {0, x, 1}, {x, 0, 1}, {1, 0, x}};
+    for (int k = 0; k < 3; ++k) c[k] = 0.25f + 0.65f * rgb[static_cast<int>(h) % 6][k];
+}
+} // namespace
+
+void NavmeshGLWidget::loadHkt(std::shared_ptr<const lu::assets::HkaiNavMeshFile> file, const HktView& view) {
+    hkt_ = std::move(file);
+    hktView_ = view;
+    hktFace_ = hktNode_ = -1;
+    for (auto* v : {&hktTris_, &hktColors_, &hktInner_, &hktBorder_, &hktLinks_, &hktFarLinks_}) v->clear();
+    hktTriFace_.clear();
+    if (hkt_) {
+        const auto& m = hkt_->mesh;
+        auto add = [](std::vector<float>& out, const lu::assets::HkaiVec4& v) { out.insert(out.end(), v.begin(), v.begin() + 3); };
+        auto vert = [&](int32_t i) -> const lu::assets::HkaiVec4& { return m.vertices[static_cast<size_t>(i)]; };
+        for (size_t i = 0; i < m.faces.size(); ++i) {
+            const auto& f = m.faces[i];
+            const auto* e = m.edges.data() + f.first_edge;
+            for (int32_t k = 0; k < f.edge_count; ++k) {
+                // An inner edge is stored by both its faces: draw it once.
+                if (e[k].opposite_face >= 0 && e[k].opposite_face < static_cast<int32_t>(i)) continue;
+                auto& lines = e[k].opposite_face < 0 ? hktBorder_ : hktInner_;
+                add(lines, vert(e[k].a));
+                add(lines, vert(e[k].b));
+            }
+            if (!lu::assets::hkai_face_is_closed(m, i)) continue;
+            for (int32_t k = 1; k + 1 < f.edge_count; ++k) {
+                add(hktTris_, vert(e[0].a));
+                add(hktTris_, vert(e[k].a));
+                add(hktTris_, vert(e[k].b));
+                hktTriFace_.push_back(static_cast<int>(i));
+            }
+        }
+        const auto& g = hkt_->graph;
+        for (size_t i = 0; i < g.nodes.size(); ++i)
+            for (int32_t k = 0; k < g.nodes[i].edge_count; ++k) {
+                const auto& l = g.edges[static_cast<size_t>(g.nodes[i].first_edge + k)];
+                if (static_cast<size_t>(l.target) < i) continue;   // stored both ways
+                auto& lines = l.cost > 1e30f ? hktFarLinks_ : hktLinks_;
+                add(lines, g.positions[i]);
+                add(lines, g.positions[static_cast<size_t>(l.target)]);
+            }
+    }
+    colorHkt();
+}
+
+void NavmeshGLWidget::setHktView(const HktView& view) {
+    hktView_ = view;
+    colorHkt();
+}
+
+void NavmeshGLWidget::colorHkt() {
+    hktColors_.clear();
+    if (hkt_) hktColors_.reserve(hktTriFace_.size() * 12);
+    for (int face : hktTriFace_) {
+        const auto& f = hkt_->mesh.faces[static_cast<size_t>(face)];
+        float c[4] = {0.3f, 0.65f, 0.85f, 0.5f};
+        if (hktView_.color == HktColor::Region) index_color(f.region, c);
+        else if (hktView_.color == HktColor::Cluster) index_color(f.cluster, c);
+        else if (hktView_.color == HktColor::Data) index_color(f.data, c);
+        for (int k = 0; k < 3; ++k) hktColors_.insert(hktColors_.end(), c, c + 4);
+    }
+    update();
+}
+
+void NavmeshGLWidget::selectHktFace(int face) { hktFace_ = face; hktNode_ = -1; update(); }
+void NavmeshGLWidget::selectHktNode(int node) { hktNode_ = node; hktFace_ = -1; update(); }
+
+void NavmeshGLWidget::fitToHkt() {
+    if (!hkt_) return;
+    camera().frameBounds(hkt_->mesh.aabb_min.data(), hkt_->mesh.aabb_max.data());
+    update();
+}
+
+void NavmeshGLWidget::focusHktFace(int face) {
+    if (!hkt_ || face < 0 || static_cast<size_t>(face) >= hkt_->mesh.faces.size()) return;
+    const auto& f = hkt_->mesh.faces[static_cast<size_t>(face)];
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+    for (int32_t k = 0; k < f.edge_count; ++k) {
+        const auto& v = hkt_->mesh.vertices[static_cast<size_t>(hkt_->mesh.edges[static_cast<size_t>(f.first_edge + k)].a)];
+        for (size_t d = 0; d < 3; ++d) { lo[d] = std::min(lo[d], v[d] - 6.0f); hi[d] = std::max(hi[d], v[d] + 6.0f); }
+    }
+    if (lo[0] < hi[0]) camera().frameBounds(lo, hi);
+    update();
+}
+
+void NavmeshGLWidget::focusHktNode(int node) {
+    if (!hkt_ || node < 0 || static_cast<size_t>(node) >= hkt_->graph.positions.size()) return;
+    const auto& p = hkt_->graph.positions[static_cast<size_t>(node)];
+    const float lo[3] = {p[0] - 25, p[1] - 25, p[2] - 25}, hi[3] = {p[0] + 25, p[1] + 25, p[2] + 25};
+    camera().frameBounds(lo, hi);
+    update();
+}
+
+int NavmeshGLWidget::pickHktFace(int x, int y) const {
+    if (!hkt_ || !showHkt_) return -1;
+    float orig[3], dir[3];
+    gl_viewport::unprojectMouseRay(x, y, width(), height(), camera_, orig, dir);
+    float best = 1e30f;
+    int face = -1;
+    for (size_t i = 0; i < hktTriFace_.size(); ++i) {
+        float t;
+        const float* p = &hktTris_[i * 9];
+        if (gl_viewport::rayTriangleIntersect(orig, dir, p, p + 3, p + 6, t) && t > 0 && t < best) {
+            best = t;
+            face = hktTriFace_[i];
+        }
+    }
+    return face;
+}
+
+void NavmeshGLWidget::drawHkt() {
+    if (!hkt_ || !showHkt_) return;
+    auto lines = [](const std::vector<float>& v, float r, float g, float b, float a, float w) {
+        if (v.empty()) return;
+        glLineWidth(w);
+        glColor4f(r, g, b, a);
+        glVertexPointer(3, GL_FLOAT, 0, v.data());
+        glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(v.size() / 3));
+    };
+    glEnableClientState(GL_VERTEX_ARRAY);
+    // It lies on the ground: lift it a little, or the terrain hides it.
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glTranslatef(0.0f, 0.25f, 0.0f);
+    if (hktView_.faces && !hktTris_.empty()) {
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(-1, -1);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        glEnableClientState(GL_COLOR_ARRAY);
+        glVertexPointer(3, GL_FLOAT, 0, hktTris_.data());
+        glColorPointer(4, GL_FLOAT, 0, hktColors_.data());
+        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(hktTris_.size() / 3));
+        glDisableClientState(GL_COLOR_ARRAY);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+    }
+    if (hktView_.edges) {
+        glTranslatef(0.0f, 0.1f, 0.0f);
+        lines(hktInner_, 0.05f, 0.08f, 0.1f, 0.6f, 1.0f);
+        lines(hktBorder_, 1.0f, 1.0f, 1.0f, 0.9f, 1.5f);
+    }
+
+    // The selection and the path graph show through everything.
+    glDisable(GL_DEPTH_TEST);
+    std::vector<float> picked;
+    for (size_t i = 0; i < hktTriFace_.size(); ++i) {
+        const int f = hktTriFace_[i];
+        if (f == hktFace_ || (hktNode_ >= 0 && hkt_->mesh.faces[static_cast<size_t>(f)].cluster == hktNode_))
+            picked.insert(picked.end(), &hktTris_[i * 9], &hktTris_[i * 9] + 9);
+    }
+    if (!picked.empty()) {
+        glColor4f(1.0f, 0.95f, 0.2f, 0.6f);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        glVertexPointer(3, GL_FLOAT, 0, picked.data());
+        glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(picked.size() / 3));
+    }
+    if (hktFace_ >= 0) {   // its outline too: a damaged face has no triangles
+        std::vector<float> outline;
+        const auto& f = hkt_->mesh.faces[static_cast<size_t>(hktFace_)];
+        for (int32_t k = 0; k < f.edge_count; ++k) {
+            const auto& e = hkt_->mesh.edges[static_cast<size_t>(f.first_edge + k)];
+            for (int32_t v : {e.a, e.b}) {
+                const auto& p = hkt_->mesh.vertices[static_cast<size_t>(v)];
+                outline.insert(outline.end(), p.begin(), p.begin() + 3);
+            }
+        }
+        lines(outline, 1.0f, 0.6f, 0.1f, 1.0f, 3.0f);
+    }
+    if (hktView_.graph || hktNode_ >= 0) {
+        std::vector<float> points;
+        for (size_t i = 0; i < hkt_->graph.positions.size(); ++i)
+            if (hktView_.graph || static_cast<int>(i) == hktNode_)
+                points.insert(points.end(), hkt_->graph.positions[i].begin(), hkt_->graph.positions[i].begin() + 3);
+        if (hktView_.graph) {
+            lines(hktLinks_, 0.2f, 0.9f, 1.0f, 0.8f, 1.5f);
+            lines(hktFarLinks_, 1.0f, 0.25f, 0.2f, 0.9f, 1.5f);
+        }
+        auto dots = [](const float* p, size_t n, float size, float r, float g, float b) {
+            glPointSize(size);
+            glColor4f(r, g, b, 1.0f);
+            glVertexPointer(3, GL_FLOAT, 0, p);
+            glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(n));
+        };
+        if (!points.empty()) dots(points.data(), points.size() / 3, 3.0f, 1.0f, 1.0f, 1.0f);
+        if (hktNode_ >= 0) dots(hkt_->graph.positions[static_cast<size_t>(hktNode_)].data(), 1, 10.0f, 1.0f, 0.6f, 0.1f);
+        glPointSize(1.0f);
+    }
+    glEnable(GL_DEPTH_TEST);
+    glLineWidth(1.0f);
+    glPopMatrix();
+    glDisableClientState(GL_VERTEX_ARRAY);
+}
+
 void NavmeshGLWidget::buildNavmeshMeshes(const dtNavMesh* mesh, std::vector<RenderMesh>& out, bool count) {
     static const float palette[][3] = {
         {0.2f,0.7f,0.3f},{0.3f,0.6f,0.9f},{0.9f,0.6f,0.2f},{0.7f,0.3f,0.8f},
@@ -223,6 +425,7 @@ void NavmeshGLWidget::drawOverlay() {
             glDisableClientState(GL_VERTEX_ARRAY);
         }
     };
+    drawHkt();
     if (showNavmesh_) drawSet(navMeshes_, showSolid, showWireframe);
     if (showReference_) drawSet(refMeshes_, false, true);
 
@@ -284,6 +487,13 @@ void NavmeshGLWidget::mouseReleaseEvent(QMouseEvent* event) {
         if (pickPoint(event->pos().x(), event->pos().y(), p))
             emit pathPointPicked(p[0], p[1], p[2], (mods & Qt::ControlModifier) != 0);
         return;
+    }
+    if (event->button() == Qt::LeftButton && click) {
+        // With a Havok navmesh shown, a click on it means it.
+        if (const int face = pickHktFace(event->pos().x(), event->pos().y()); face >= 0) {
+            emit hktFaceClicked(face);
+            return;
+        }
     }
     BaseGLViewport::mouseReleaseEvent(event);
 }

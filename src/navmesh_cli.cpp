@@ -17,11 +17,17 @@
 //                     [--box cx cy cz hx hy hz yaw] [--cylinder x y z r h]
 //   (loads the set as a server would, builds every tile, optionally adds an
 //   obstacle and reports the walkable area before and after)
+//   navmesh_cli hkt-info <file.hkt> [--json out.json]
+//   navmesh_cli convert <file.hkt> [--like shipped.bin] [--cell S] [--tile N] [--radius R]
+//                     [--height H] [--climb C] [--threads N] -o <out.bin>
+//   (a zone's Havok AI navmesh from an early client, turned into a server .bin;
+//   see hkt_navmesh.h)
 //   navmesh_cli footprints --client <root> [--cdclient <sqlite>] -o <footprints.sqlite>
 //   (obstacle footprints of every physics asset; schema in footprints.h)
 
 #include "cdclient_db.h"
 #include "footprints.h"
+#include "hkt_navmesh.h"
 #include "tilecache_io.h"
 #include "mset_writer.h"
 #include "navmesh_stats.h"
@@ -68,6 +74,9 @@ int usage() {
         "  navmesh_cli compare <reference.bin> <new.bin> [--cell 0.5] [--image diff.ppm]\n"
         "  navmesh_cli tilecache-check <file.tcbin> [-o plain.bin] [--box cx cy cz hx hy hz yaw]\n"
         "                    [--cylinder x y z r h]\n"
+        "  navmesh_cli hkt-info <file.hkt> [--json out.json]\n"
+        "  navmesh_cli convert <file.hkt> [--like shipped.bin] [--cell S] [--tile N] [--radius R]\n"
+        "                    [--height H] [--climb C] [--threads N] -o <out.bin>\n"
         "  navmesh_cli footprints --client <root> [--cdclient <sqlite>] -o <footprints.sqlite>\n";
     return 2;
 }
@@ -101,6 +110,37 @@ int cmd_compare(int argc, char** argv) {
                 static_cast<long long>(o.both), static_cast<long long>(o.only_a),
                 static_cast<long long>(o.only_b), o.iou());
     if (!image.empty()) write_footprint_ppm(a.get(), b.get(), cell, image);
+    return 0;
+}
+
+int cmd_hkt_info(int argc, char** argv) {
+    if (argc < 1) return usage();
+    const auto mesh = load_hkt(argv[0]);
+    std::cout << argv[0] << "\n" << describe_hkt(mesh);
+    if (argc >= 3 && !std::strcmp(argv[1], "--json")) write_hkt_json(mesh, argv[2]);
+    return 0;
+}
+
+int cmd_convert(int argc, char** argv) {
+    if (argc < 1) return usage();
+    std::map<std::string, std::string> opt;
+    for (int i = 1; i + 1 < argc; i += 2) opt[argv[i]] = argv[i + 1];
+    if (!opt.count("-o")) return usage();
+    const auto hkt = load_hkt(argv[0]);
+    std::cout << argv[0] << "\n" << describe_hkt(hkt);
+
+    BuildConfig cfg;
+    if (opt.count("--like")) cfg = config_like(opt["--like"], cfg);
+    if (opt.count("--cell")) cfg.cell_size = std::stof(opt["--cell"]);
+    if (opt.count("--tile")) cfg.tile_size = std::stoi(opt["--tile"]);
+    if (opt.count("--height")) cfg.agent_height = std::stof(opt["--height"]);
+    if (opt.count("--climb")) cfg.agent_max_climb = std::stof(opt["--climb"]);
+    if (opt.count("--threads")) cfg.threads = std::stoi(opt["--threads"]);
+    const float radius = opt.count("--radius") ? std::stof(opt["--radius"]) : 0.0f;
+    MeshPtr mesh(convert_hkt(hkt.mesh, cfg, radius));
+    if (!mesh) throw std::runtime_error("the conversion made no navmesh");
+    write_mset(mesh.get(), opt["-o"]);
+    std::cout << opt["-o"] << "\n" << describe(summarize(mesh.get()));
     return 0;
 }
 
@@ -233,6 +273,8 @@ int main(int argc, char** argv) {
         if (cmd == "compare") return cmd_compare(argc - 2, argv + 2);
         if (cmd == "build") return cmd_build(argc - 2, argv + 2);
         if (cmd == "tilecache-check") return cmd_tilecache_check(argc - 2, argv + 2);
+        if (cmd == "hkt-info") return cmd_hkt_info(argc - 2, argv + 2);
+        if (cmd == "convert") return cmd_convert(argc - 2, argv + 2);
         if (cmd == "footprints") return cmd_footprints(argc - 2, argv + 2);
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";

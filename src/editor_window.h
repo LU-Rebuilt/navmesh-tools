@@ -37,6 +37,7 @@ struct dtNavMesh;
 namespace navmesh_editor {
 
 class HelpDialog;
+class HktPanel;
 class ObjectBrowser;
 
 class EditorWindow : public QMainWindow {
@@ -57,6 +58,13 @@ public:
 
     // Load an existing MSET navmesh file.
     bool loadMset(const std::string& path);
+
+    // Show a zone's Havok AI navmesh (.hkt).
+    bool loadHkt(const std::string& path);
+    // Convert the shown one to a server navmesh, with the current build settings.
+    void convertHkt();
+    // Choose what to show of it; for screenshots.
+    void showHktPart(const QString& color, bool graph, int face, int node);
 
     // Command-line helpers: use this CDClient database; take settings, grid and
     // reference from a shipped .bin; apply an edits file; build; and save a
@@ -85,6 +93,11 @@ private slots:
     void onMatchShipped();
     void onClearGrid();
     void onLoadReference();
+    void onOpenHkt();
+    void onExportHkt();
+    void clearHkt();
+    void chooseHktFace(int face, bool move);
+    void chooseHktNode(int node);
     void onCompare();
     void onLoadEdits();
     void onSaveEdits();
@@ -116,6 +129,8 @@ private:
     void updateGridLabel();
     // Re-run the path test on the current navmesh.
     void updatePath();
+    // Run a build on its own thread, then finishBuild.
+    void startBuild(std::function<dtNavMesh*()> build);
     // Install a freshly built navmesh.
     void finishBuild(dtNavMesh* mesh, double seconds, const QString& error);
     // Install a zone loaded in the background (or report why it failed).
@@ -186,6 +201,13 @@ private:
     // Build Settings tab
     QCheckBox* advancedCheck_ = nullptr;
     QList<QWidget*> advancedWidgets_;
+
+    // Havok Navmesh tab
+    HktPanel* hktPanel_ = nullptr;
+    QDockWidget* hktDock_ = nullptr;
+    std::shared_ptr<const lu::assets::HkaiNavMeshFile> hkt_;
+    QString hktPath_;
+    bool convertingHkt_ = false;
 
     // Objects tab
     ObjectBrowser* objectBrowser_ = nullptr;

@@ -44,6 +44,7 @@ shows it over the zone, and saves it in the format DarkflameServer reads.</p>
 <a href="#grid">Matching a shipped mesh</a> ·
 <a href="#check">Checking the result</a> ·
 <a href="#save">Saving</a> ·
+<a href="#hkt">Havok navmeshes</a> ·
 <a href="#cli">Command line</a> ·
 <a href="#faq">Problems</a></p>
 
@@ -98,10 +99,28 @@ with <a href="#roles">roles</a>. Generate again after changes.</li>
 <tr><td class="sw" style="color:#555555">■</td><td><b>Faint grey</b></td><td>Ignored objects: not used by the build</td></tr>
 <tr><td class="sw" style="color:#44bb55">■</td><td><b>Bright colours</b></td><td>The navmesh: each tile has its own colour</td></tr>
 <tr><td class="sw" style="color:#ff44ff">□</td><td><b>Magenta outline</b></td><td>The reference mesh (a shipped .bin), for comparison</td></tr>
+<tr><td class="sw" style="color:#ffffff">□</td><td><b>White outline</b></td><td>Borders of a Havok navmesh (.hkt); its faces are coloured as chosen in its tab</td></tr>
 <tr><td class="sw" style="color:#eeee33">—</td><td><b>Yellow line</b></td><td>The test path</td></tr>
 </table>
 <p>If the terrain is far away from every placed object it starts hidden; turn it on with
 <i>View &gt; Show Terrain</i>.</p>
+
+<h2><a name="hkt"></a>Havok navmeshes (.hkt)</h2>
+<p>Early clients (up to 0.189.15) have the game's own AI navmesh beside each zone's
+<code>.luz</code>. Open one with <i>File &gt; Open Havok Navmesh</i>, on its own or over a loaded zone.
+The <b>Havok Navmesh</b> tab shows everything in the file:</p>
+<ul>
+<li>Click a face in the view for all its values and those of its edges. Double-click an underlined value
+to go there. <i>Face</i> and <i>Graph node</i> go to one by number.</li>
+<li>Colour the faces by region, by cluster or by their stored data value, and turn on the <b>path graph</b>,
+the coarse map the game searched first.</li>
+<li><b>Convert</b> makes a server navmesh of the same ground, which you can test, compare and
+save like any other. It uses the cell and tile size, agent height and climb from <i>Build Settings</i>.
+Use <i>Match Shipped .bin</i> first to get that file's grid and tiles.</li>
+<li><b>Export</b> writes the whole file as JSON text.</li>
+</ul>
+<p>While one is shown, clicking it selects its faces, not the objects under it. Turn it off with
+<i>View &gt; Show Havok Navmesh</i> to select objects.</p>
 
 <h2><a name="roles"></a>Object roles</h2>
 <p>Every object in the zone has a role that says what the build does with it. The editor picks it

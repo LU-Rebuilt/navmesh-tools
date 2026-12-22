@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -59,6 +60,10 @@ struct BuildConfig {
     // seed: spawn point or object), i.e. the land outside the walls. Islands
     // inside the play area stay, placed objects or not.
     bool crop = true;
+
+    // The geometry is a finished navmesh's surface, not the world: all of it is
+    // walkable and nothing around it blocks (see hkt_navmesh.h).
+    bool surface_only = false;
 };
 
 // Parameters to reproduce a shipped DarkflameServer .bin: its cell size (from
@@ -66,6 +71,12 @@ struct BuildConfig {
 // agent height/radius/climb most of its tiles were baked with, and its tile
 // set as the tile mask (which carries its cropping, so crop is turned off).
 BuildConfig config_like(const std::filesystem::path& shipped_bin, const BuildConfig& base = {});
+
+// Thrown when tiles and polygons need more bits than 32-bit polygon refs have; larger
+// tiles need fewer.
+struct TooManyTiles : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 // Build a tiled Detour navmesh from zone geometry.
 // Objects with `geometry` are rasterized; objects with `carve` have the area

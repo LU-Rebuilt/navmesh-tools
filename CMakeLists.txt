@@ -28,10 +28,9 @@ endif()
 FetchContent_Declare(recastnavigation
     GIT_REPOSITORY https://github.com/recastnavigation/recastnavigation.git
     GIT_TAG v1.6.0
-    # Windows would check the sources out with CRLF, and the LF patch would not apply.
-    GIT_CONFIG core.autocrlf=false
-    PATCH_COMMAND git apply --reverse --check ${CMAKE_CURRENT_SOURCE_DIR}/patches/recast-tilecache-region-neighbours.patch
-                  || git apply ${CMAKE_CURRENT_SOURCE_DIR}/patches/recast-tilecache-region-neighbours.patch
+    PATCH_COMMAND ${CMAKE_COMMAND}
+                  -DPATCH=${CMAKE_CURRENT_SOURCE_DIR}/patches/recast-tilecache-region-neighbours.patch
+                  -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/apply_patch.cmake
 )
 set(RECASTNAVIGATION_DEMO OFF CACHE BOOL "" FORCE)
 set(RECASTNAVIGATION_TESTS OFF CACHE BOOL "" FORCE)
@@ -49,6 +48,7 @@ add_library(navmesh_core STATIC
     src/zone_edits.cpp src/zone_edits.h
     src/tilecache_io.cpp src/tilecache_io.h
     src/footprints.cpp src/footprints.h
+    src/hkt_navmesh.cpp src/hkt_navmesh.h
     # FastLZ (MIT), the TileCache layer compressor the Recast demo uses.
     ${recastnavigation_SOURCE_DIR}/RecastDemo/Contrib/fastlz/fastlz.c
 )
@@ -71,6 +71,7 @@ set(CMAKE_AUTOMOC ON)
 add_executable(navmesh_editor
     src/navmesh_editor.cpp
     src/editor_window.cpp src/editor_window.h src/editor_help.cpp src/editor_help.h src/object_browser.cpp src/object_browser.h
+    src/hkt_panel.cpp src/hkt_panel.h
     src/navmesh_gl_widget.cpp src/navmesh_gl_widget.h
 )
 target_link_libraries(navmesh_editor PRIVATE navmesh_core gl_viewport qt_common)

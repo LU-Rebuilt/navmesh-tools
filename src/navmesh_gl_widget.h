@@ -5,8 +5,10 @@
 #pragma once
 
 #include "gl_viewport_widget.h"
+#include "hkt_panel.h"
 #include "zone_geometry.h"
 
+#include <memory>
 #include <vector>
 #include <cstdint>
 
@@ -40,6 +42,17 @@ public:
     // A second mesh (e.g. a shipped .bin) drawn as a magenta outline for comparison.
     void loadReference(const dtNavMesh* mesh);
 
+    // A zone's Havok AI navmesh, drawn as its own layer (nullptr: none).
+    void loadHkt(std::shared_ptr<const lu::assets::HkaiNavMeshFile> file, const HktView& view);
+    void setHktView(const HktView& view);
+    // Highlight a face, or a path graph node and its cluster's faces (-1: neither).
+    void selectHktFace(int face);
+    void selectHktNode(int node);
+    // Frame the Havok navmesh, or one face or node of it.
+    void fitToHkt();
+    void focusHktFace(int face);
+    void focusHktNode(int node);
+
     // Colour a source object by its role: geometry (grey/brown), carve (red),
     // both (orange), ignored (faint).
     void setObjectRole(int idx, const navmesh::ObjectGeo& obj);
@@ -68,6 +81,7 @@ public:
     bool showSourceGeo_ = true;
     bool showNavmesh_ = true;
     bool showReference_ = true;
+    bool showHkt_ = true;
 
 signals:
     void statsChanged();
@@ -75,6 +89,8 @@ signals:
     void objectDeleted(int index);
     void contextMenuRequested(int objectIndex, QPoint globalPos);
     // Shift+click (start) or Ctrl+click (end) on the navmesh or geometry.
+    // Click on a face of the Havok navmesh.
+    void hktFaceClicked(int face);
     void pathPointPicked(float x, float y, float z, bool isEnd);
 
 protected:
@@ -86,6 +102,18 @@ protected:
 private:
     void buildNavmeshMeshes(const dtNavMesh* mesh, std::vector<gl_viewport::RenderMesh>& out, bool count);
     bool pickPoint(int x, int y, float* out) const;
+    int pickHktFace(int x, int y) const;
+    void colorHkt();
+    void drawHkt();
+
+    // The Havok navmesh: unshared triangle corners with a colour each, the face of
+    // every triangle, and line ends for the outlines and the path graph.
+    std::shared_ptr<const lu::assets::HkaiNavMeshFile> hkt_;
+    HktView hktView_;
+    std::vector<float> hktTris_, hktColors_;
+    std::vector<int> hktTriFace_;
+    std::vector<float> hktInner_, hktBorder_, hktLinks_, hktFarLinks_;
+    int hktFace_ = -1, hktNode_ = -1;
 
     std::vector<gl_viewport::RenderMesh> navMeshes_; // navmesh polygons (separate from source)
     std::vector<gl_viewport::RenderMesh> refMeshes_; // reference navmesh

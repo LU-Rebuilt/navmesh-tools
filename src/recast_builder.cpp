@@ -275,9 +275,11 @@ PreparedTile prepare_tile(const std::vector<NavVertex>& verts, const std::vector
     const float* v = reinterpret_cast<const float*>(verts.data());
     const int nv = static_cast<int>(verts.size());
     std::vector<unsigned char> areas(ntris, 0);
-    rcMarkWalkableTriangles(&ctx, rc.walkableSlopeAngle, v, nv, tile_tris.data(), ntris, areas.data());
+    if (cfg.surface_only) std::fill(areas.begin(), areas.end(), static_cast<unsigned char>(RC_WALKABLE_AREA));
+    else rcMarkWalkableTriangles(&ctx, rc.walkableSlopeAngle, v, nv, tile_tris.data(), ntris, areas.data());
     bool ok = rcRasterizeTriangles(&ctx, v, nv, tile_tris.data(), areas.data(), ntris, *hf, rc.walkableClimb);
-    if (ok) {
+    // A surface has no walls or ceilings, and its border is not a ledge.
+    if (ok && !cfg.surface_only) {
         rcFilterLowHangingWalkableObstacles(&ctx, rc.walkableClimb, *hf);
         rcFilterLedgeSpans(&ctx, rc.walkableHeight, rc.walkableClimb, *hf);
         rcFilterWalkableLowHeightSpans(&ctx, rc.walkableHeight, *hf);
@@ -381,9 +383,11 @@ dtNavMesh* make_navmesh(const std::vector<TileData>& tiles, const float* orig, f
         if (own) for (const auto& td : tiles) dtFree(td.data);
         throw std::runtime_error(why);
     };
-    if (tile_bits + poly_bits > 22)
-        fail("navmesh too large for 32-bit refs: " + std::to_string(tiles.size()) + " tiles, up to " +
-             std::to_string(max_polys) + " polys per tile");
+    if (tile_bits + poly_bits > 22) {
+        if (own) for (const auto& td : tiles) dtFree(td.data);
+        throw TooManyTiles("navmesh too large for 32-bit refs: " + std::to_string(tiles.size()) +
+                           " tiles, up to " + std::to_string(max_polys) + " polys per tile; use larger tiles");
+    }
     dtNavMeshParams np;
     std::memset(&np, 0, sizeof(np));
     rcVcopy(np.orig, orig);
