@@ -12,7 +12,7 @@
 #include <vector>
 #include <cstdint>
 
-struct dtNavMesh;
+class dtNavMesh;
 
 namespace navmesh_editor {
 

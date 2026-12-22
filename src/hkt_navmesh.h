@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-struct dtNavMesh;
+class dtNavMesh;
 
 namespace navmesh {
 

@@ -32,7 +32,7 @@
 #include <functional>
 #include <memory>
 
-struct dtNavMesh;
+class dtNavMesh;
 
 namespace navmesh_editor {
 

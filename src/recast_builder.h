@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-struct dtNavMesh;
+class dtNavMesh;
 struct rcConfig;
 
 namespace navmesh {
