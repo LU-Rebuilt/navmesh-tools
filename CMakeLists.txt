@@ -28,6 +28,8 @@ endif()
 FetchContent_Declare(recastnavigation
     GIT_REPOSITORY https://github.com/recastnavigation/recastnavigation.git
     GIT_TAG v1.6.0
+    # Windows would check the sources out with CRLF, and the LF patch would not apply.
+    GIT_CONFIG core.autocrlf=false
     PATCH_COMMAND git apply --reverse --check ${CMAKE_CURRENT_SOURCE_DIR}/patches/recast-tilecache-region-neighbours.patch
                   || git apply ${CMAKE_CURRENT_SOURCE_DIR}/patches/recast-tilecache-region-neighbours.patch
 )
