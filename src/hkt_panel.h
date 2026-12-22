@@ -19,13 +19,14 @@ class QTreeWidgetItem;
 namespace navmesh_editor {
 
 // What a face's colour in the view stands for.
-enum class HktColor { Region, Cluster, Data, Plain };
+enum class HktColor { Height, Region, Cluster, Data };
 
 struct HktView {
-    HktColor color = HktColor::Region;
+    HktColor color = HktColor::Height;
     bool faces = true;      // filled faces
     bool edges = true;      // face outlines, borders brighter
     bool graph = false;     // the path graph over them
+    int min_area = 0;       // leave out connected areas smaller than this, in m2
 };
 
 class HktPanel : public QWidget {
@@ -61,6 +62,7 @@ private:
     QPushButton *convert_ = nullptr, *export_ = nullptr, *clear_ = nullptr;
     QComboBox* color_ = nullptr;
     QCheckBox *faces_ = nullptr, *edges_ = nullptr, *graph_ = nullptr;
+    QSpinBox* minArea_ = nullptr;
     QSpinBox *faceSpin_ = nullptr, *nodeSpin_ = nullptr;
     QPushButton *faceGo_ = nullptr, *nodeGo_ = nullptr;
     QTreeWidget* fileTree_ = nullptr;

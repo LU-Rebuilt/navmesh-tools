@@ -278,8 +278,9 @@ when hovered, and Help > *What's This?* (Shift+F1) explains the one clicked.
   settings to JSON (see `src/zone_edits.h`); `navmesh_cli build --edits` builds
   the same mesh. `edits/` holds per-zone edits.
 - **Havok Navmesh tab**: File > *Open Havok Navmesh* shows a `.hkt`, alone or over a loaded
-  zone, coloured by region, cluster or face data, with its path graph. Click a face for all
-  its values; the tab lists everything in the file. *Convert* turns it into a navmesh to
+  zone, shaded by height or coloured by region, cluster or face data, with its path graph.
+  Click a face to light up its connected area and see all its values; *Hide areas under*
+  leaves small loose pieces out of the view; the tab lists everything in the file. *Convert* turns it into a navmesh to
   test, compare and save.
 - **Reference**: File > *Load Reference MSET* draws another mesh as a magenta
   outline; Build > *Compare with Reference* logs tiles, polygons, area and

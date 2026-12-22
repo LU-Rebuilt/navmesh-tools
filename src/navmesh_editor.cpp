@@ -29,7 +29,7 @@ static const char* kUsage =
     "usage: navmesh_editor [client_root [zone_id]] [--mset file.bin] [--hkt file.hkt]\n"
     "       [--cdclient db.sqlite] [--edits zone.json] [--like shipped.bin]\n"
     "       [--build] [--screenshot out.png] [--window-screenshot out.png]\n"
-    "  --hkt-color region|cluster|data|plain, --hkt-graph, --hkt-face n, --hkt-node n\n"
+    "  --hkt-color height|region|cluster|data, --hkt-graph, --hkt-min-area m2, --hkt-face n, --hkt-node n\n"
     "  choose what the .hkt view shows; --hkt-convert turns it into a navmesh.\n"
     "  --screenshot saves the 3D view after the build and quits; --window-screenshot\n"
     "  saves the whole window (after the build with --build or --hkt-convert, else once loaded).\n";
@@ -40,7 +40,7 @@ int main(int argc, char* argv[]) {
         const char* a = argv[i];
         if (!std::strcmp(a, "--help") || !std::strcmp(a, "-h")) { std::fputs(kUsage, stdout); return 0; }
         static const char* known[] = {"--cdclient", "--like", "--edits", "--screenshot", "--build", "--mset", "--window-screenshot",
-                                      "--hkt", "--hkt-color", "--hkt-graph", "--hkt-face", "--hkt-node", "--hkt-convert"};
+                                      "--hkt", "--hkt-color", "--hkt-graph", "--hkt-min-area", "--hkt-face", "--hkt-node", "--hkt-convert"};
         if (a[0] == '-' && a[1] == '-') {
             bool ok = false;
             for (const char* k : known) ok = ok || !std::strcmp(a, k);
@@ -66,7 +66,7 @@ int main(int argc, char* argv[]) {
     QStringList args = app.arguments();
     args.removeFirst();
     QString cdclient, like, edits, shot, winShot, mset, hkt, hktColor;
-    int hktFace = -1, hktNode = -1;
+    int hktFace = -1, hktNode = -1, hktMinArea = 0;
     bool hktGraph = false, hktConvert = false;
     bool build = false;
     QStringList positional;
@@ -83,6 +83,7 @@ int main(int argc, char* argv[]) {
         else if (a == "--hkt") hkt = next();
         else if (a == "--hkt-color") hktColor = next();
         else if (a == "--hkt-graph") hktGraph = true;
+        else if (a == "--hkt-min-area") hktMinArea = next().toInt();
         else if (a == "--hkt-face") hktFace = next().toInt();
         else if (a == "--hkt-node") hktNode = next().toInt();
         else if (a == "--hkt-convert") hktConvert = true;
@@ -91,7 +92,7 @@ int main(int argc, char* argv[]) {
     if (!cdclient.isEmpty()) window.setCdclientPath(cdclient.toStdString());
     if (!mset.isEmpty()) window.loadMset(mset.toStdString());
     if (!hkt.isEmpty() && window.loadHkt(hkt.toStdString())) {
-        window.showHktPart(hktColor, hktGraph, hktFace, hktNode);
+        window.showHktPart(hktColor, hktGraph, hktMinArea, hktFace, hktNode);
         if (hktConvert) window.convertHkt();
     }
     if (!positional.isEmpty()) {

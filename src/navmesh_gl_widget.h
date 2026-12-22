@@ -103,6 +103,7 @@ private:
     void buildNavmeshMeshes(const dtNavMesh* mesh, std::vector<gl_viewport::RenderMesh>& out, bool count);
     bool pickPoint(int x, int y, float* out) const;
     int pickHktFace(int x, int y) const;
+    void buildHkt();
     void colorHkt();
     void drawHkt();
 

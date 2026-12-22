@@ -161,14 +161,28 @@ void NavmeshGLWidget::loadHkt(std::shared_ptr<const lu::assets::HkaiNavMeshFile>
     hkt_ = std::move(file);
     hktView_ = view;
     hktFace_ = hktNode_ = -1;
+    buildHkt();
+}
+
+void NavmeshGLWidget::buildHkt() {
     for (auto* v : {&hktTris_, &hktColors_, &hktInner_, &hktBorder_, &hktLinks_, &hktFarLinks_}) v->clear();
     hktTriFace_.clear();
     if (hkt_) {
         const auto& m = hkt_->mesh;
         auto add = [](std::vector<float>& out, const lu::assets::HkaiVec4& v) { out.insert(out.end(), v.begin(), v.begin() + 3); };
         auto vert = [&](int32_t i) -> const lu::assets::HkaiVec4& { return m.vertices[static_cast<size_t>(i)]; };
+        // Connected areas too small to show.
+        std::vector<double> area;
+        if (hktView_.min_area > 0) {
+            for (size_t i = 0; i < m.faces.size(); ++i) {
+                const auto r = static_cast<size_t>(std::max(0, m.faces[i].region));
+                if (r >= area.size()) area.resize(r + 1, 0.0);
+                area[r] += navmesh::hkt_face_area(m, i);
+            }
+        }
         for (size_t i = 0; i < m.faces.size(); ++i) {
             const auto& f = m.faces[i];
+            if (!area.empty() && area[static_cast<size_t>(std::max(0, f.region))] < hktView_.min_area) continue;
             const auto* e = m.edges.data() + f.first_edge;
             for (int32_t k = 0; k < f.edge_count; ++k) {
                 // An inner edge is stored by both its faces: draw it once.
@@ -199,13 +213,34 @@ void NavmeshGLWidget::loadHkt(std::shared_ptr<const lu::assets::HkaiNavMeshFile>
 }
 
 void NavmeshGLWidget::setHktView(const HktView& view) {
+    const bool rebuild = view.min_area != hktView_.min_area;
     hktView_ = view;
-    colorHkt();
+    if (rebuild) buildHkt();
+    else colorHkt();
 }
 
 void NavmeshGLWidget::colorHkt() {
     hktColors_.clear();
     if (hkt_) hktColors_.reserve(hktTriFace_.size() * 12);
+    // Height range without the few extremes, so they do not flatten everything else.
+    float low = 0, high = 1;
+    if (hkt_ && hktView_.color == HktColor::Height && !hkt_->mesh.vertices.empty()) {
+        std::vector<float> y;
+        y.reserve(hkt_->mesh.vertices.size());
+        for (const auto& v : hkt_->mesh.vertices) y.push_back(v[1]);
+        std::sort(y.begin(), y.end());
+        low = y[y.size() / 50];
+        high = std::max(low + 1.0f, y[y.size() - 1 - y.size() / 50]);
+    }
+    if (hktView_.color == HktColor::Height) {
+        for (size_t i = 0; i < hktTris_.size(); i += 3) {
+            const float t = std::clamp((hktTris_[i + 1] - low) / (high - low), 0.0f, 1.0f);
+            const float c[4] = {0.08f + 0.50f * t, 0.32f + 0.56f * t, 0.42f + 0.38f * t, 0.75f};
+            hktColors_.insert(hktColors_.end(), c, c + 4);
+        }
+        update();
+        return;
+    }
     for (int face : hktTriFace_) {
         const auto& f = hkt_->mesh.faces[static_cast<size_t>(face)];
         float c[4] = {0.3f, 0.65f, 0.85f, 0.5f};
@@ -290,8 +325,26 @@ void NavmeshGLWidget::drawHkt() {
     }
     if (hktView_.edges) {
         glTranslatef(0.0f, 0.1f, 0.0f);
-        lines(hktInner_, 0.05f, 0.08f, 0.1f, 0.6f, 1.0f);
-        lines(hktBorder_, 1.0f, 1.0f, 1.0f, 0.9f, 1.5f);
+        lines(hktInner_, 0.02f, 0.05f, 0.08f, 0.3f, 1.0f);
+        lines(hktBorder_, 1.0f, 1.0f, 1.0f, 0.55f, 1.0f);
+    }
+
+    // Everything connected to the selected face.
+    if (hktFace_ >= 0) {
+        const int region = hkt_->mesh.faces[static_cast<size_t>(hktFace_)].region;
+        std::vector<float> area;
+        for (size_t i = 0; i < hktTriFace_.size(); ++i)
+            if (hkt_->mesh.faces[static_cast<size_t>(hktTriFace_[i])].region == region)
+                area.insert(area.end(), &hktTris_[i * 9], &hktTris_[i * 9] + 9);
+        if (!area.empty()) {
+            glEnable(GL_POLYGON_OFFSET_FILL);
+            glPolygonOffset(-2, -2);
+            glColor4f(1.0f, 0.62f, 0.15f, 0.6f);
+            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+            glVertexPointer(3, GL_FLOAT, 0, area.data());
+            glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(area.size() / 3));
+            glDisable(GL_POLYGON_OFFSET_FILL);
+        }
     }
 
     // The selection and the path graph show through everything.

@@ -100,15 +100,16 @@ HktPanel::HktPanel(QWidget* parent) : QWidget(parent) {
 
     auto* grid = new QGridLayout;
     color_ = new QComboBox;
+    color_->addItem("Height", int(HktColor::Height));
     color_->addItem("Region (connected area)", int(HktColor::Region));
     color_->addItem("Cluster (path graph node)", int(HktColor::Cluster));
     color_->addItem("Face data value", int(HktColor::Data));
-    color_->addItem("One colour", int(HktColor::Plain));
     auto* colorLabel = new QLabel("Colour faces by");
     grid->addWidget(colorLabel, 0, 0);
     grid->addWidget(color_, 0, 1, 1, 3);
     explain(color_, "Colour faces by",
-            "<b>Region</b>: faces you can walk between share a colour.<br><b>Cluster</b>: faces grouped into one node of "
+            "<b>Height</b>: one colour, darker low down and lighter high up.<br><b>Region</b>: faces you can walk "
+            "between share a colour; every separate piece gets its own.<br><b>Cluster</b>: faces grouped into one node of "
             "the path graph.<br><b>Face data value</b>: the number stored in each face.", colorLabel);
     faces_ = new QCheckBox("Faces");
     edges_ = new QCheckBox("Outlines");
@@ -124,16 +125,29 @@ HktPanel::HktPanel(QWidget* parent) : QWidget(parent) {
     connect(color_, &QComboBox::currentIndexChanged, this, &HktPanel::viewChanged);
     for (auto* c : {faces_, edges_, graph_}) connect(c, &QCheckBox::toggled, this, &HktPanel::viewChanged);
 
+    minArea_ = new QSpinBox;
+    minArea_->setRange(0, 100000);
+    minArea_->setSingleStep(25);
+    minArea_->setSuffix(" m\u00B2");
+    minArea_->setSpecialValueText("nothing");
+    auto* minLabel = new QLabel("Hide areas under");
+    grid->addWidget(minLabel, 2, 0);
+    grid->addWidget(minArea_, 2, 1, 1, 3);
+    explain(minArea_, "Hide areas under",
+            "Leaves out connected areas smaller than this, such as the tops of crates and railings. Only the view "
+            "changes: Convert and Export still use the whole file.", minLabel);
+    connect(minArea_, &QSpinBox::valueChanged, this, &HktPanel::viewChanged);
+
     faceSpin_ = new QSpinBox;
     nodeSpin_ = new QSpinBox;
     faceGo_ = new QPushButton("Go");
     nodeGo_ = new QPushButton("Go");
-    grid->addWidget(new QLabel("Face"), 2, 0);
-    grid->addWidget(faceSpin_, 2, 1, 1, 2);
-    grid->addWidget(faceGo_, 2, 3);
-    grid->addWidget(new QLabel("Graph node"), 3, 0);
-    grid->addWidget(nodeSpin_, 3, 1, 1, 2);
-    grid->addWidget(nodeGo_, 3, 3);
+    grid->addWidget(new QLabel("Face"), 3, 0);
+    grid->addWidget(faceSpin_, 3, 1, 1, 2);
+    grid->addWidget(faceGo_, 3, 3);
+    grid->addWidget(new QLabel("Graph node"), 4, 0);
+    grid->addWidget(nodeSpin_, 4, 1, 1, 2);
+    grid->addWidget(nodeGo_, 4, 3);
     connect(faceGo_, &QPushButton::clicked, [this]() { emit faceChosen(faceSpin_->value()); });
     connect(nodeGo_, &QPushButton::clicked, [this]() { emit nodeChosen(nodeSpin_->value()); });
     lay->addLayout(grid);
@@ -158,6 +172,7 @@ HktView HktPanel::view() const {
     v.faces = faces_->isChecked();
     v.edges = edges_->isChecked();
     v.graph = graph_->isChecked();
+    v.min_area = minArea_->value();
     return v;
 }
 
@@ -166,6 +181,7 @@ void HktPanel::setView(const HktView& v) {
     faces_->setChecked(v.faces);
     edges_->setChecked(v.edges);
     graph_->setChecked(v.graph);
+    minArea_->setValue(v.min_area);
 }
 
 void HktPanel::setConverting(bool on) {
@@ -178,7 +194,7 @@ void HktPanel::setFile(std::shared_ptr<const HkaiNavMeshFile> file, const QStrin
     fileTree_->clear();
     selection_->clear();
     const bool on = file_ != nullptr;
-    for (QWidget* w : std::initializer_list<QWidget*>{convert_, export_, clear_, color_, faces_, edges_, faceSpin_, faceGo_})
+    for (QWidget* w : std::initializer_list<QWidget*>{convert_, export_, clear_, color_, faces_, edges_, minArea_, faceSpin_, faceGo_})
         w->setEnabled(on);
     const bool graph = on && file_->has_graph && !file_->graph.nodes.empty();
     for (QWidget* w : std::initializer_list<QWidget*>{graph_, nodeSpin_, nodeGo_}) w->setEnabled(graph);
@@ -189,7 +205,7 @@ void HktPanel::setFile(std::shared_ptr<const HkaiNavMeshFile> file, const QStrin
     }
     faceSpin_->setRange(0, std::max(0, int(file_->mesh.faces.size()) - 1));
     nodeSpin_->setRange(0, std::max(0, int(file_->graph.nodes.size()) - 1));
-    title_->setText(QString("<b>%1</b><br><small>Click a face in the view to see its values. Double-click an underlined "
+    title_->setText(QString("<b>%1</b><br><small>Click a face in the view to see its values and light up everything connected to it. Double-click an underlined "
                             "value to go there.</small>").arg(QFileInfo(name).fileName().toHtmlEscaped()));
     fillFile(name);
 }

@@ -110,9 +110,11 @@ with <a href="#roles">roles</a>. Generate again after changes.</li>
 <code>.luz</code>. Open one with <i>File &gt; Open Havok Navmesh</i>, on its own or over a loaded zone.
 The <b>Havok Navmesh</b> tab shows everything in the file:</p>
 <ul>
-<li>Click a face in the view for all its values and those of its edges. Double-click an underlined value
+<li>The faces are one colour, darker low down and lighter high up. Click one to light up everything you can
+walk to from there, and to see all its values and those of its edges. Double-click an underlined value
 to go there. <i>Face</i> and <i>Graph node</i> go to one by number.</li>
-<li>Colour the faces by region, by cluster or by their stored data value, and turn on the <b>path graph</b>,
+<li><i>Hide areas under</i> leaves small unconnected pieces, such as the tops of crates, out of the view.</li>
+<li>You can also colour the faces by region, by cluster or by their stored data value, and turn on the <b>path graph</b>,
 the coarse map the game searched first.</li>
 <li><b>Convert</b> makes a server navmesh of the same ground, which you can test, compare and
 save like any other. It uses the cell and tile size, agent height and climb from <i>Build Settings</i>.

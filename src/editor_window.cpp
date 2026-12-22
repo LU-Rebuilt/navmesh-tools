@@ -1315,12 +1315,13 @@ void EditorWindow::chooseHktNode(int node) {
     glWidget_->focusHktNode(node);
 }
 
-void EditorWindow::showHktPart(const QString& color, bool graph, int face, int node) {
+void EditorWindow::showHktPart(const QString& color, bool graph, int min_area, int face, int node) {
     HktView v = hktPanel_->view();
-    if (color == "cluster") v.color = HktColor::Cluster;
+    if (color == "region") v.color = HktColor::Region;
+    else if (color == "cluster") v.color = HktColor::Cluster;
     else if (color == "data") v.color = HktColor::Data;
-    else if (color == "plain") v.color = HktColor::Plain;
     v.graph = graph;
+    v.min_area = min_area;
     hktPanel_->setView(v);
     if (face >= 0) chooseHktFace(face, true);
     if (node >= 0) chooseHktNode(node);

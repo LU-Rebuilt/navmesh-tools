@@ -64,7 +64,7 @@ public:
     // Convert the shown one to a server navmesh, with the current build settings.
     void convertHkt();
     // Choose what to show of it; for screenshots.
-    void showHktPart(const QString& color, bool graph, int face, int node);
+    void showHktPart(const QString& color, bool graph, int min_area, int face, int node);
 
     // Command-line helpers: use this CDClient database; take settings, grid and
     // reference from a shipped .bin; apply an edits file; build; and save a
