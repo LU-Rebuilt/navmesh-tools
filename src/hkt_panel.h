@@ -40,12 +40,15 @@ public:
     void showFace(int face);
     void showNode(int node);
     void setConverting(bool on);
+    // The connected areas chosen in the view.
+    void setChosen(const navmesh::HktRegions& regions);
     HktView view() const;
     void setView(const HktView& v);
 
 signals:
     void openRequested();
     void convertRequested();
+    void convertChosenRequested();   // only the chosen areas
     void exportRequested();
     void clearRequested();
     void viewChanged();
@@ -59,6 +62,9 @@ private:
 
     std::shared_ptr<const lu::assets::HkaiNavMeshFile> file_;
     QLabel* title_ = nullptr;
+    navmesh::HktRegions chosen_;
+    bool converting_ = false;
+    QPushButton* convertChosen_ = nullptr;
     QPushButton *convert_ = nullptr, *export_ = nullptr, *clear_ = nullptr;
     QComboBox* color_ = nullptr;
     QCheckBox *faces_ = nullptr, *edges_ = nullptr, *graph_ = nullptr;

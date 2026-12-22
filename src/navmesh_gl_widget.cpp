@@ -161,6 +161,7 @@ void NavmeshGLWidget::loadHkt(std::shared_ptr<const lu::assets::HkaiNavMeshFile>
     hkt_ = std::move(file);
     hktView_ = view;
     hktFace_ = hktNode_ = -1;
+    hktChosen_.clear();
     buildHkt();
 }
 
@@ -253,6 +254,7 @@ void NavmeshGLWidget::colorHkt() {
 }
 
 void NavmeshGLWidget::selectHktFace(int face) { hktFace_ = face; hktNode_ = -1; update(); }
+void NavmeshGLWidget::setHktChosen(const navmesh::HktRegions& regions) { hktChosen_ = regions; update(); }
 void NavmeshGLWidget::selectHktNode(int node) { hktNode_ = node; hktFace_ = -1; update(); }
 
 void NavmeshGLWidget::fitToHkt() {
@@ -329,12 +331,11 @@ void NavmeshGLWidget::drawHkt() {
         lines(hktBorder_, 1.0f, 1.0f, 1.0f, 0.55f, 1.0f);
     }
 
-    // Everything connected to the selected face.
-    if (hktFace_ >= 0) {
-        const int region = hkt_->mesh.faces[static_cast<size_t>(hktFace_)].region;
+    // The chosen connected areas.
+    if (!hktChosen_.empty()) {
         std::vector<float> area;
         for (size_t i = 0; i < hktTriFace_.size(); ++i)
-            if (hkt_->mesh.faces[static_cast<size_t>(hktTriFace_[i])].region == region)
+            if (hktChosen_.count(hkt_->mesh.faces[static_cast<size_t>(hktTriFace_[i])].region))
                 area.insert(area.end(), &hktTris_[i * 9], &hktTris_[i * 9] + 9);
         if (!area.empty()) {
             glEnable(GL_POLYGON_OFFSET_FILL);
@@ -544,7 +545,7 @@ void NavmeshGLWidget::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() == Qt::LeftButton && click) {
         // With a Havok navmesh shown, a click on it means it.
         if (const int face = pickHktFace(event->pos().x(), event->pos().y()); face >= 0) {
-            emit hktFaceClicked(face);
+            emit hktFaceClicked(face, mods.testFlag(Qt::AltModifier));
             return;
         }
     }

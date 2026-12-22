@@ -96,7 +96,7 @@ zone's `.luz`.
 ```
 navmesh_cli hkt-info <file.hkt> [--json out.json]
 navmesh_cli convert <file.hkt> [--like shipped.bin] [--cell S] [--tile N] [--radius R]
-                    [--height H] [--climb C] [--threads N] -o <out.bin>
+                    [--height H] [--climb C] [--threads N] [--regions id,id...] -o <out.bin>
 ```
 
 `convert` makes a DarkflameServer `.bin` of the same ground. Havok's polygons have up to 48
@@ -106,7 +106,8 @@ through Recast: every face counts as walkable, and nothing is cropped or eroded 
 Gardens, Nimbus Station, Avant Gardens medium property). A zone that needs more tiles than a
 `.bin` can hold gets larger tiles; Nimbus Station needs `--tile 128`.
 
-The Havok meshes cover the whole terrain, also outside the play area. `--like` takes a
+The Havok meshes cover the whole terrain, also outside the play area. `--regions` converts only
+those connected areas; `hkt-info` lists the largest, and in the editor you click them. `--like` takes a
 shipped mesh's grid and tiles: converted that way, 0.179.12's Avant Gardens covers 90% of the
 shipped 1100.bin, and has walkable ground in its tiles that the shipped mesh does not.
 
@@ -280,8 +281,8 @@ when hovered, and Help > *What's This?* (Shift+F1) explains the one clicked.
 - **Havok Navmesh tab**: File > *Open Havok Navmesh* shows a `.hkt`, alone or over a loaded
   zone, shaded by height or coloured by region, cluster or face data, with its path graph.
   Click a face to light up its connected area and see all its values; *Hide areas under*
-  leaves small loose pieces out of the view; the tab lists everything in the file. *Convert* turns it into a navmesh to
-  test, compare and save.
+  leaves small loose pieces out of the view; the tab lists everything in the file. *Convert* turns all of it, or
+  only the areas you click, into a navmesh to test, compare and save.
 - **Reference**: File > *Load Reference MSET* draws another mesh as a magenta
   outline; Build > *Compare with Reference* logs tiles, polygons, area and
   footprint IoU (also after each build).

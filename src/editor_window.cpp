@@ -281,7 +281,8 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
     hktDock_->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetFloatable);
     addDockWidget(Qt::RightDockWidgetArea, hktDock_);
     connect(hktPanel_, &HktPanel::openRequested, this, &EditorWindow::onOpenHkt);
-    connect(hktPanel_, &HktPanel::convertRequested, this, &EditorWindow::convertHkt);
+    connect(hktPanel_, &HktPanel::convertRequested, [this]() { convertHkt(); });
+    connect(hktPanel_, &HktPanel::convertChosenRequested, [this]() { convertHkt(true); });
     connect(hktPanel_, &HktPanel::exportRequested, this, &EditorWindow::onExportHkt);
     connect(hktPanel_, &HktPanel::clearRequested, this, &EditorWindow::clearHkt);
     connect(hktPanel_, &HktPanel::viewChanged, [this]() { glWidget_->setHktView(hktPanel_->view()); });
@@ -392,7 +393,7 @@ EditorWindow::EditorWindow(QWidget* parent) : QMainWindow(parent) {
             this, &EditorWindow::onStatsChanged);
     connect(glWidget_, &NavmeshGLWidget::meshClicked,
             this, &EditorWindow::onObjectSelected);
-    connect(glWidget_, &NavmeshGLWidget::hktFaceClicked, [this](int f) { chooseHktFace(f, false); });
+    connect(glWidget_, &NavmeshGLWidget::hktFaceClicked, [this](int f, bool add) { chooseHktFace(f, false, add); });
     connect(glWidget_, &NavmeshGLWidget::contextRequested,
             this, &EditorWindow::onContextMenu);
     connect(glWidget_, &NavmeshGLWidget::pathPointPicked,
@@ -1265,6 +1266,7 @@ bool EditorWindow::loadHkt(const std::string& path) {
         return false;
     }
     hktPath_ = QString::fromStdString(path);
+    hktChosen_.clear();
     hktPanel_->setFile(hkt_, hktPath_);
     glWidget_->loadHkt(hkt_, hktPanel_->view());
     if (geometry_.objects.empty()) glWidget_->fitToHkt();
@@ -1297,12 +1299,19 @@ void EditorWindow::onExportHkt() {
 void EditorWindow::clearHkt() {
     hkt_.reset();
     hktPath_.clear();
+    hktChosen_.clear();
     hktPanel_->setFile(nullptr, {});
     glWidget_->loadHkt(nullptr, hktPanel_->view());
     updateSteps();
 }
 
-void EditorWindow::chooseHktFace(int face, bool move) {
+void EditorWindow::chooseHktFace(int face, bool move, bool add) {
+    if (!hkt_ || face < 0 || static_cast<size_t>(face) >= hkt_->mesh.faces.size()) return;
+    const int32_t region = hkt_->mesh.faces[static_cast<size_t>(face)].region;
+    if (!add) hktChosen_ = {region};
+    else if (!hktChosen_.erase(region)) hktChosen_.insert(region);
+    hktPanel_->setChosen(hktChosen_);
+    glWidget_->setHktChosen(hktChosen_);
     hktPanel_->showFace(face);
     glWidget_->selectHktFace(face);
     if (move) glWidget_->focusHktFace(face);
@@ -1327,17 +1336,18 @@ void EditorWindow::showHktPart(const QString& color, bool graph, int min_area, i
     if (node >= 0) chooseHktNode(node);
 }
 
-void EditorWindow::convertHkt() {
-    if (!hkt_ || buildThread_) return;
+void EditorWindow::convertHkt(bool chosen_only) {
+    if (!hkt_ || buildThread_ || (chosen_only && hktChosen_.empty())) return;
+    const navmesh::HktRegions only = chosen_only ? hktChosen_ : navmesh::HktRegions{};
     const auto cfg = currentConfig();
-    log(QString("Converting the Havok navmesh: cell %1, tile %2, agent h %3 climb %4%5")
-        .arg(cfg.cell_size).arg(cfg.tile_size).arg(cfg.agent_height).arg(cfg.agent_max_climb)
+    log(QString("Converting %1 of the Havok navmesh: cell %2, tile %3, agent h %4 climb %5%6")
+        .arg(only.empty() ? QString("all") : QString("%1 connected area(s)").arg(only.size())).arg(cfg.cell_size).arg(cfg.tile_size).arg(cfg.agent_height).arg(cfg.agent_max_climb)
         .arg(cfg.tile_mask.empty() ? "" : ", tiles of the matched .bin only"));
     statusBar()->showMessage("Converting the Havok navmesh...");
     convertingHkt_ = true;
     hktPanel_->setConverting(true);
     auto file = hkt_;
-    startBuild([file, cfg]() { return navmesh::convert_hkt(file->mesh, cfg); });
+    startBuild([file, cfg, only]() { return navmesh::convert_hkt(file->mesh, cfg, 0.0f, only); });
 }
 
 void EditorWindow::finishBuild(dtNavMesh* mesh, double seconds, const QString& error) {

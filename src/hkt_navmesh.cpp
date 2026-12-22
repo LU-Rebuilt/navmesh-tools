@@ -2,11 +2,13 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <vector>
 
 namespace navmesh {
@@ -21,16 +23,28 @@ HkaiNavMeshFile load_hkt(const std::filesystem::path& path) {
     return lu::assets::hkai_navmesh_parse(data);
 }
 
-ZoneGeometry hkt_geometry(const HkaiNavMesh& mesh) {
+ZoneGeometry hkt_geometry(const HkaiNavMesh& mesh, const HktRegions& regions) {
     ObjectGeo obj;
     obj.source = "hkt";
     obj.label = "Havok navmesh";
     obj.vertices.reserve(mesh.vertices.size());
-    for (const auto& v : mesh.vertices) obj.vertices.push_back({v[0], v[1], v[2]});
+    // Only the vertices used, so the bounds and the tile grid fit the chosen regions.
+    std::vector<int> index(mesh.vertices.size(), -1);
+    auto vertex = [&](int32_t v) {
+        int& at = index[static_cast<size_t>(v)];
+        if (at < 0) {
+            const auto& p = mesh.vertices[static_cast<size_t>(v)];
+            at = static_cast<int>(obj.vertices.size());
+            obj.vertices.push_back({p[0], p[1], p[2]});
+        }
+        return at;
+    };
     for (size_t i = 0; i < mesh.faces.size(); ++i) {
+        if (!regions.empty() && !regions.count(mesh.faces[i].region)) continue;
         if (!lu::assets::hkai_face_is_closed(mesh, i)) continue;
         const auto* e = &mesh.edges[static_cast<size_t>(mesh.faces[i].first_edge)];
-        for (int32_t k = 1; k + 1 < mesh.faces[i].edge_count; ++k) obj.triangles.push_back({e[0].a, e[k].a, e[k].b});
+        for (int32_t k = 1; k + 1 < mesh.faces[i].edge_count; ++k) 
+            obj.triangles.push_back({vertex(e[0].a), vertex(e[k].a), vertex(e[k].b)});
     }
     ZoneGeometry geo;
     geo.objects.push_back(std::move(obj));
@@ -38,14 +52,14 @@ ZoneGeometry hkt_geometry(const HkaiNavMesh& mesh) {
     return geo;
 }
 
-dtNavMesh* convert_hkt(const HkaiNavMesh& mesh, const BuildConfig& cfg, float radius) {
+dtNavMesh* convert_hkt(const HkaiNavMesh& mesh, const BuildConfig& cfg, float radius, const HktRegions& regions) {
     BuildConfig c = cfg;
     c.surface_only = true;
     c.agent_radius = radius;
     c.crop = false;
     c.prune = false;
     c.region_min_size = 0;   // the small pieces were meant to be there
-    const ZoneGeometry geo = hkt_geometry(mesh);
+    const ZoneGeometry geo = hkt_geometry(mesh, regions);
     for (;;) {
         try {
             return build_navmesh(geo, c);
@@ -66,6 +80,30 @@ double hkt_face_area(const HkaiNavMesh& mesh, size_t face) {
         twice += double(a[0]) * b[2] - double(b[0]) * a[2];
     }
     return std::abs(twice) / 2;
+}
+
+std::vector<HktRegion> hkt_regions(const HkaiNavMesh& mesh) {
+    std::map<int32_t, HktRegion> by_id;
+    for (size_t i = 0; i < mesh.faces.size(); ++i) {
+        const auto& f = mesh.faces[i];
+        auto [it, added] = by_id.try_emplace(f.region);
+        HktRegion& r = it->second;
+        if (added) {
+            r.id = f.region;
+            r.first_face = static_cast<int>(i);
+            for (int d = 0; d < 3; ++d) { r.bmin[d] = 1e30f; r.bmax[d] = -1e30f; }
+        }
+        ++r.faces;
+        if (lu::assets::hkai_face_is_closed(mesh, i)) r.area += hkt_face_area(mesh, i);
+        for (int32_t k = 0; k < f.edge_count; ++k) {
+            const auto& v = mesh.vertices[static_cast<size_t>(mesh.edges[static_cast<size_t>(f.first_edge + k)].a)];
+            for (size_t d = 0; d < 3; ++d) { r.bmin[d] = std::min(r.bmin[d], v[d]); r.bmax[d] = std::max(r.bmax[d], v[d]); }
+        }
+    }
+    std::vector<HktRegion> out;
+    for (const auto& [id, r] : by_id) out.push_back(r);
+    std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.area > b.area; });
+    return out;
 }
 
 std::string describe_hkt(const HkaiNavMeshFile& file) {

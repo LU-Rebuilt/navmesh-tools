@@ -85,6 +85,13 @@ HktPanel::HktPanel(QWidget* parent) : QWidget(parent) {
     clear_ = new QPushButton("Clear");
     for (auto* b : {open, convert_, export_, clear_}) buttons->addWidget(b);
     lay->addLayout(buttons);
+    convertChosen_ = new QPushButton;
+    lay->addWidget(convertChosen_);
+    explain(convertChosen_, "Convert only the chosen areas",
+            "Makes a server navmesh of the areas lit up in the view and nothing else, for example a zone's play area "
+            "without the empty ground around it.<br>Click a spot to choose the area connected to it. <b>Alt+click</b> "
+            "adds another, or takes it out again.");
+    connect(convertChosen_, &QPushButton::clicked, this, &HktPanel::convertChosenRequested);
     explain(open, "Open .hkt", "Show a zone's Havok AI navmesh. Early clients (up to 0.189.15) have one beside the "
                                "zone's .luz.");
     explain(convert_, "Convert to a server navmesh",
@@ -185,12 +192,31 @@ void HktPanel::setView(const HktView& v) {
 }
 
 void HktPanel::setConverting(bool on) {
+    converting_ = on;
     convert_->setEnabled(!on && file_);
     convert_->setText(on ? "Converting..." : "Convert");
+    setChosen(chosen_);
+}
+
+void HktPanel::setChosen(const navmesh::HktRegions& regions) {
+    chosen_ = regions;
+    convertChosen_->setEnabled(file_ && !chosen_.empty() && !converting_);
+    if (!file_ || chosen_.empty()) {
+        convertChosen_->setText("Convert chosen area (click one in the view)");
+        return;
+    }
+    double area = 0;
+    for (size_t i = 0; i < file_->mesh.faces.size(); ++i)
+        if (chosen_.count(file_->mesh.faces[i].region) && lu::assets::hkai_face_is_closed(file_->mesh, i))
+            area += navmesh::hkt_face_area(file_->mesh, i);
+    convertChosen_->setText(chosen_.size() == 1 ? QString("Convert chosen area (%L1 m\u00B2)").arg(area, 0, 'f', 0)
+                                                : QString("Convert %1 chosen areas (%L2 m\u00B2)").arg(chosen_.size())
+                                                      .arg(area, 0, 'f', 0));
 }
 
 void HktPanel::setFile(std::shared_ptr<const HkaiNavMeshFile> file, const QString& name) {
     file_ = std::move(file);
+    setChosen({});
     fileTree_->clear();
     selection_->clear();
     const bool on = file_ != nullptr;
@@ -205,7 +231,7 @@ void HktPanel::setFile(std::shared_ptr<const HkaiNavMeshFile> file, const QStrin
     }
     faceSpin_->setRange(0, std::max(0, int(file_->mesh.faces.size()) - 1));
     nodeSpin_->setRange(0, std::max(0, int(file_->graph.nodes.size()) - 1));
-    title_->setText(QString("<b>%1</b><br><small>Click a face in the view to see its values and light up everything connected to it. Double-click an underlined "
+    title_->setText(QString("<b>%1</b><br><small>Click a face in the view to see its values and light up everything connected to it; Alt+click adds another area. Double-click an underlined "
                             "value to go there.</small>").arg(QFileInfo(name).fileName().toHtmlEscaped()));
     fillFile(name);
 }

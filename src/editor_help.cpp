@@ -119,6 +119,8 @@ the coarse map the game searched first.</li>
 <li><b>Convert</b> makes a server navmesh of the same ground, which you can test, compare and
 save like any other. It uses the cell and tile size, agent height and climb from <i>Build Settings</i>.
 Use <i>Match Shipped .bin</i> first to get that file's grid and tiles.</li>
+<li><b>Convert chosen area</b> converts only the areas lit up in the view: click one, and Alt+click to add
+or take out others. Use it to leave out the empty ground around a zone.</li>
 <li><b>Export</b> writes the whole file as JSON text.</li>
 </ul>
 <p>While one is shown, clicking it selects its faces, not the objects under it. Turn it off with

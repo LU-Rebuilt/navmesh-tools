@@ -46,6 +46,7 @@
 #include <map>
 #include <optional>
 #include <memory>
+#include <sstream>
 #include <string>
 
 using namespace navmesh;
@@ -76,7 +77,7 @@ int usage() {
         "                    [--cylinder x y z r h]\n"
         "  navmesh_cli hkt-info <file.hkt> [--json out.json]\n"
         "  navmesh_cli convert <file.hkt> [--like shipped.bin] [--cell S] [--tile N] [--radius R]\n"
-        "                    [--height H] [--climb C] [--threads N] -o <out.bin>\n"
+        "                    [--height H] [--climb C] [--threads N] [--regions id,id...] -o <out.bin>\n"
         "  navmesh_cli footprints --client <root> [--cdclient <sqlite>] -o <footprints.sqlite>\n";
     return 2;
 }
@@ -117,6 +118,12 @@ int cmd_hkt_info(int argc, char** argv) {
     if (argc < 1) return usage();
     const auto mesh = load_hkt(argv[0]);
     std::cout << argv[0] << "\n" << describe_hkt(mesh);
+    const auto regions = hkt_regions(mesh.mesh);
+    std::cout << "  largest regions (connected areas):\n";
+    for (size_t i = 0; i < regions.size() && i < 15; ++i)
+        std::printf("    region %5d  %12.1f m2 %6d faces  (%.1f, %.1f, %.1f) - (%.1f, %.1f, %.1f)\n", regions[i].id,
+                    regions[i].area, regions[i].faces, regions[i].bmin[0], regions[i].bmin[1], regions[i].bmin[2],
+                    regions[i].bmax[0], regions[i].bmax[1], regions[i].bmax[2]);
     if (argc >= 3 && !std::strcmp(argv[1], "--json")) write_hkt_json(mesh, argv[2]);
     return 0;
 }
@@ -137,7 +144,13 @@ int cmd_convert(int argc, char** argv) {
     if (opt.count("--climb")) cfg.agent_max_climb = std::stof(opt["--climb"]);
     if (opt.count("--threads")) cfg.threads = std::stoi(opt["--threads"]);
     const float radius = opt.count("--radius") ? std::stof(opt["--radius"]) : 0.0f;
-    MeshPtr mesh(convert_hkt(hkt.mesh, cfg, radius));
+    HktRegions only;
+    if (opt.count("--regions")) {
+        std::stringstream list(opt["--regions"]);
+        for (std::string id; std::getline(list, id, ',');) only.insert(std::stoi(id));
+        if (only.empty()) return usage();
+    }
+    MeshPtr mesh(convert_hkt(hkt.mesh, cfg, radius, only));
     if (!mesh) throw std::runtime_error("the conversion made no navmesh");
     write_mset(mesh.get(), opt["-o"]);
     std::cout << opt["-o"] << "\n" << describe(summarize(mesh.get()));

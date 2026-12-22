@@ -47,6 +47,8 @@ public:
     void setHktView(const HktView& view);
     // Highlight a face, or a path graph node and its cluster's faces (-1: neither).
     void selectHktFace(int face);
+    // Light up these connected areas.
+    void setHktChosen(const navmesh::HktRegions& regions);
     void selectHktNode(int node);
     // Frame the Havok navmesh, or one face or node of it.
     void fitToHkt();
@@ -90,7 +92,8 @@ signals:
     void contextMenuRequested(int objectIndex, QPoint globalPos);
     // Shift+click (start) or Ctrl+click (end) on the navmesh or geometry.
     // Click on a face of the Havok navmesh.
-    void hktFaceClicked(int face);
+    // With `add`, to add its area to the chosen ones or take it out.
+    void hktFaceClicked(int face, bool add);
     void pathPointPicked(float x, float y, float z, bool isEnd);
 
 protected:
@@ -115,6 +118,7 @@ private:
     std::vector<int> hktTriFace_;
     std::vector<float> hktInner_, hktBorder_, hktLinks_, hktFarLinks_;
     int hktFace_ = -1, hktNode_ = -1;
+    navmesh::HktRegions hktChosen_;
 
     std::vector<gl_viewport::RenderMesh> navMeshes_; // navmesh polygons (separate from source)
     std::vector<gl_viewport::RenderMesh> refMeshes_; // reference navmesh

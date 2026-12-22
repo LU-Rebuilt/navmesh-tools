@@ -62,7 +62,8 @@ public:
     // Show a zone's Havok AI navmesh (.hkt).
     bool loadHkt(const std::string& path);
     // Convert the shown one to a server navmesh, with the current build settings.
-    void convertHkt();
+    // With `chosen_only`, just the areas chosen in the view.
+    void convertHkt(bool chosen_only = false);
     // Choose what to show of it; for screenshots.
     void showHktPart(const QString& color, bool graph, int min_area, int face, int node);
 
@@ -96,7 +97,7 @@ private slots:
     void onOpenHkt();
     void onExportHkt();
     void clearHkt();
-    void chooseHktFace(int face, bool move);
+    void chooseHktFace(int face, bool move, bool add = false);
     void chooseHktNode(int node);
     void onCompare();
     void onLoadEdits();
@@ -207,6 +208,7 @@ private:
     QDockWidget* hktDock_ = nullptr;
     std::shared_ptr<const lu::assets::HkaiNavMeshFile> hkt_;
     QString hktPath_;
+    navmesh::HktRegions hktChosen_;
     bool convertingHkt_ = false;
 
     // Objects tab

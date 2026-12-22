@@ -6,6 +6,7 @@
 #include <cmath>
 #include <iostream>
 #include <map>
+#include <numbers>
 #include <numeric>
 #include <stdexcept>
 #include <utility>
@@ -225,7 +226,7 @@ ObstacleFootprint fit_footprint(const ObjectGeo& geo, int max_boxes) {
         for (const auto& [x, z] : outline)
             radius = std::max(radius, std::hypot(x - r.cx, z - r.cz));
         const float aspect = std::min(r.hx, r.hz) / std::max(1e-6f, std::max(r.hx, r.hz));
-        const float circle = static_cast<float>(M_PI) * radius * radius;
+        const float circle = static_cast<float>(std::numbers::pi) * radius * radius;
         if (aspect > 0.85f && circle > 0 && fp.outline_area > 0.85f * circle) {
             ObstacleShape s;
             s.cylinder = true;
