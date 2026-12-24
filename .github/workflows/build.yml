@@ -70,7 +70,7 @@ jobs:
       - name: Package
         run: |
           mkdir -p dist
-          cp build/navmesh_editor dist/
+          cp build/navmesh_cli build/navmesh_editor dist/
           cp LICENSE THIRD_PARTY_NOTICES "dist/"
           echo "Source code: https://github.com/$GITHUB_REPOSITORY/tree/$GITHUB_SHA" > "dist/SOURCE.txt"
           tar -czf ${{ inputs.artifact }}-linux-x86_64.tar.gz -C dist .
@@ -199,10 +199,12 @@ jobs:
           ARTIFACT: ${{ inputs.artifact }}
           FORMAT: ${{ inputs.macos_format }}
         run: |
-          for f in build/navmesh_editor; do lipo "$f" -verify_arch x86_64 arm64; done
+          for f in build/navmesh_cli build/navmesh_editor; do lipo "$f" -verify_arch x86_64 arm64; done
           mkdir -p dist
           APP=dist/NavmeshEditor.app
           mkdir -p "$APP/Contents/MacOS"
+          # The command line programs beside the app, which starts the one with a window
+          cp build/navmesh_cli dist/
           cp build/navmesh_editor "$APP/Contents/MacOS/"
           cat > "$APP/Contents/Info.plist" << 'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
@@ -226,9 +228,9 @@ jobs:
           # One archive for both architectures, under both of the names people download.
           out="$ARTIFACT-macos-arm64.$FORMAT"
           if [ "$FORMAT" = zip ]; then
-            (cd dist && zip -qry "../$out" NavmeshEditor.app)
+            (cd dist && zip -qry "../$out" navmesh_cli NavmeshEditor.app)
           else
-            tar -czf "$out" -C dist NavmeshEditor.app
+            tar -czf "$out" -C dist navmesh_cli NavmeshEditor.app
           fi
           cp "$out" "$ARTIFACT-macos-x86_64.$FORMAT"
 
