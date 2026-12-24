@@ -420,19 +420,36 @@ EditorWindow::~EditorWindow() {
 
 namespace {
 
+// Between the text and background colours, so it reads as secondary in light and dark themes
+// alike, also when that changes.
+class Caption : public QLabel {
+public:
+    explicit Caption(const QString& text) : QLabel(text) { recolor(); }
+
+protected:
+    void changeEvent(QEvent* event) override {
+        QLabel::changeEvent(event);
+        if (event->type() == QEvent::ApplicationPaletteChange || event->type() == QEvent::PaletteChange) recolor();
+    }
+
+private:
+    void recolor() {
+        const QPalette app = QApplication::palette();
+        const QColor fg = app.color(QPalette::WindowText), bg = app.color(QPalette::Window);
+        const QColor between((fg.red() * 3 + bg.red()) / 4, (fg.green() * 3 + bg.green()) / 4, (fg.blue() * 3 + bg.blue()) / 4);
+        if (palette().color(QPalette::WindowText) == between) return;
+        QPalette pal;
+        pal.setColor(QPalette::WindowText, between);
+        setPalette(pal);
+    }
+};
+
 // A small grey explanation under a heading.
 QLabel* caption(const QString& text) {
-    auto* l = new QLabel(text);
+    auto* l = new Caption(text);
     l->setWordWrap(true);
     l->setTextFormat(Qt::RichText);
     l->setOpenExternalLinks(false);
-    // Between the text and background colours, so it reads as secondary in
-    // light and dark themes alike.
-    QPalette pal = l->palette();
-    const QColor fg = pal.color(QPalette::WindowText), bg = pal.color(QPalette::Window);
-    pal.setColor(QPalette::WindowText, QColor((fg.red() * 3 + bg.red()) / 4, (fg.green() * 3 + bg.green()) / 4,
-                                              (fg.blue() * 3 + bg.blue()) / 4));
-    l->setPalette(pal);
     return l;
 }
 

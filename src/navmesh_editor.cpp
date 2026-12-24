@@ -15,11 +15,13 @@
 // viewport, quit), --window-screenshot <png> (the whole window).
 
 #include "editor_window.h"
+#include "appearance.h"
 
 #include <QApplication>
+#include <QDockWidget>
+#include <QMenuBar>
 #include <QSurfaceFormat>
 #include <QTimer>
-#include <QDockWidget>
 
 #include <QStringList>
 #include <cstdio>
@@ -61,7 +63,9 @@ int main(int argc, char* argv[]) {
     app.setOrganizationName("LU-Rebuilt");
     app.setApplicationName("NavmeshEditor");
 
+    qt_common::applyAppearance();  // before the window is made
     navmesh_editor::EditorWindow window;
+    qt_common::addAppearanceMenu(window.menuBar());
     window.show();
 
     // Handle command-line arguments
