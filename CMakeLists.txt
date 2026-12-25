@@ -64,6 +64,13 @@ target_link_libraries(navmesh_core PUBLIC Threads::Threads)
 add_executable(navmesh_cli src/navmesh_cli.cpp)
 target_link_libraries(navmesh_cli PRIVATE navmesh_core)
 
+if(PROJECT_IS_TOP_LEVEL)
+    enable_testing()
+    add_executable(axes_tests tests/axes_tests.cpp)
+    target_link_libraries(axes_tests PRIVATE navmesh_core)
+    add_test(NAME axes_tests COMMAND axes_tests)
+endif()
+
 find_package(Qt6 REQUIRED COMPONENTS Widgets OpenGLWidgets)
 find_package(OpenGL REQUIRED)
 set(CMAKE_AUTOMOC ON)
