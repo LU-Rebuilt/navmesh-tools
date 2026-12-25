@@ -8,6 +8,8 @@ Navmesh builder (command line) and Qt6/OpenGL editor for LEGO Universe zones, wr
 
 Part of the [LU-Rebuilt](https://github.com/LU-Rebuilt) project.
 
+![A generated navmesh for Avant Gardens Survival in the editor](docs/images/navmesh-editor.png)
+
 ## Usage
 
 ```
