@@ -74,6 +74,31 @@ int main() {
     CHECK(near(low[0], 4) && near(high[0], 5) && near(low[2], 8) && near(high[2], 14));
     CHECK(near(low[1], ground(4)) && near(high[1], ground(4) + 5));
 
+    // Round shapes in a collision file are in the way too: a sphere, a capsule and a cylinder,
+    // each 1 in radius, at X 14, 17 and 20 along Z 10.
+    auto round = Hkx::convertMeshToHkx(box.vertices, box.indices);
+    auto& bodies = round.physicsData[0].systems[0].rigidBodies;
+    bodies.resize(1);
+    bodies.resize(3, bodies[0]);
+    const Hkx::ShapeType kinds[] = {Hkx::ShapeType::Sphere, Hkx::ShapeType::Capsule, Hkx::ShapeType::Cylinder};
+    const char* const names[] = {"hkpSphereShape", "hkpCapsuleShape", "hkpCylinderShape"};
+    for (int i = 0; i < 3; ++i) {
+        Hkx::ShapeInfo shape;
+        shape.type = kinds[i];
+        shape.className = names[i];
+        shape.radius = kinds[i] == Hkx::ShapeType::Cylinder ? 0.0f : 1.0f;
+        shape.cylRadius = 1;
+        shape.vertexB = {0, 3, 0, 0};
+        const float x = 14.0f + 3 * static_cast<float>(i);
+        bodies[i].shape = shape;
+        bodies[i].motion.motionState.transform.translation = {x, ground(x), 10, 1};
+    }
+    CHECK(Hkx::HkxWriter().Write(dir / "round.hkx", round));
+    zone.objects.push_back(load_hkx_collision(dir / "round.hkx"));
+    bounds(zone.objects[2], low, high);
+    CHECK(near(low[0], 13) && near(high[0], 21) && near(low[2], 9) && near(high[2], 11));
+    CHECK(near(high[1], ground(17) + 4));
+
     BuildConfig cfg;
     cfg.crop = false;
     cfg.threads = 1;
@@ -94,6 +119,7 @@ int main() {
         // Free ground, among it where the wall would be if turned the other way, not turned or mirrored
         for (float z : {6.5f, 16.0f, 19.0f}) CHECK(stands_on(4.5f, z));
         for (float x : {-8.0f, 0.0f, 7.0f, 9.5f, 20.0f}) CHECK(stands_on(x, 13.5f));
+        for (float x : {14.0f, 17.0f, 20.0f}) CHECK(!stands_on(x, 10.0f));  // the round shapes
         CHECK(!stands_on(4.5f, 3.0f) && !stands_on(-12.0f, 10.0f));  // no ground there
         dtFreeNavMesh(mesh);
     }

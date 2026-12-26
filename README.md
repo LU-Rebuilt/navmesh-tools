@@ -145,7 +145,10 @@ engine's job at run time, not the navmesh's.
   `shapeType` 0), with `create_physics` set, a physics asset that is not
   `NO_PHYSICS`, `add_to_navmesh` set, and neither `navmesh_carver` nor
   `carver_only` (`LWOSimplePhysComponent::CreatePhysics`). The HKX is the
-  level's `hkx_name`, else the CDClient `physics_asset`. ControllablePhysics
+  level's `hkx_name`, else the CDClient `physics_asset`. From the file count
+  all rigid bodies of the first physics system in its `hkpPhysicsData`, with
+  every shape they have; a scene mesh in it is not collision, and a file
+  without physics data adds nothing. ControllablePhysics
   and user-built models (`physicsUserGen`) add nothing. `markedAsPhantom`
   turns SimplePhysics into PhantomPhysics, and `CreateNULLPhysics` leaves
   the object with no physics (`ObjectLoader2::CreateSimplePhysicsComponent`).
