@@ -50,13 +50,14 @@ struct ObstacleFootprint {
     float ymin = 0, ymax = 0;
     float outline_area = 0; // area of the collision's convex outline seen from above
     float shapes_area = 0;  // area the shapes cover (sum)
-    // Every outline point lies in its box by Detour's own box test
+    // Every outline point of a part of the collision lies in that part's box by Detour's own box test
     // (dtMarkBoxArea) or in the cylinder.
     bool covered = true;
 };
 
 // Fit an asset's collision (in its own space) with up to `max_boxes` boxes or
-// one cylinder.
+// one cylinder. The result follows from the surface alone, not from how it is
+// divided into triangles.
 ObstacleFootprint fit_footprint(const ObjectGeo& geo, int max_boxes = 3);
 
 // "Env\\Foo.HKX" -> "env/foo.hkx", "str//a.hkx" -> "str/a.hkx".
