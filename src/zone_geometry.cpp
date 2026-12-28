@@ -136,8 +136,9 @@ ObjectGeo load_hkx_collision(const std::filesystem::path& hkx_path, const Placem
     try {
         Hkx::HkxFile hkx;
         auto result = hkx.Parse(data.data(), data.size());
-        // The shapes in the file's own space; the placement is applied below.
-        auto collision = Hkx::extractCollision(result, Hkx::Transform{});
+        // The shapes around the file's own origin, already scaled: the convex radius they
+        // collide with does not grow with the object. The rest of the placement is applied below.
+        auto collision = Hkx::extractCollision(result, Hkx::Transform{}, at.scale);
         for (size_t i = 0; i + 2 < collision.vertices.size(); i += 3)
             obj_add_vertex(obj, collision.vertices[i], collision.vertices[i+1], collision.vertices[i+2]);
         for (size_t i = 0; i + 2 < collision.indices.size(); i += 3)
@@ -145,7 +146,10 @@ ObjectGeo load_hkx_collision(const std::filesystem::path& hkx_path, const Placem
     } catch (const std::exception& e) {
         std::cerr << "  Warning: HKX parse error " << hkx_path.filename() << ": " << e.what() << "\n";
     }
-    place(obj, at);
+    Placement unscaled = at;
+    unscaled.scale = 1;
+    place(obj, unscaled);
+    obj.scale = at.scale;
     return obj;
 }
 
