@@ -191,7 +191,9 @@ engine's job at run time, not the navmesh's.
 ### Compared with the shipped meshes
 
 DarkflameServer ships 31 meshes (`resources/navmeshes.zip`). Building every
-one of them with `--like` gives:
+one of them with `--like` gave the following with version 1.0.0. Version 1.1.0
+takes in round collision shapes and complete convex hulls, so its meshes differ
+from these numbers; they were not counted again:
 
 | Zone | Tiles (shipped / built) | Polys | Walkable m² | Footprint IoU | Build s |
 |---|---|---|---|---|---|
